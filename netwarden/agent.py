@@ -54,6 +54,10 @@ class Agent:
         self.notified: set[str] = set()
         self.tray_error = None
         self.tk_error = None
+        self.tpopup = None            # watchlist warning window
+        self.hpopup = None            # "stop and ask" window for a held site
+        self.hpopup_id = None
+        self._clip_last = None
 
     # ------------------------------------------------------------------ main loop
     def run(self, stopped: threading.Event):
@@ -106,6 +110,332 @@ class Agent:
             self._prompts()
         except Exception:
             log.exception("agent tick failed")
+        try:
+            self._clipboard()
+            self._threat_alerts()
+            self._holds()
+            self._activity_alerts()
+        except Exception:
+            log.exception("watchlist alert failed")
+
+    # ------------------------------------------------------------------ unusual activity
+    def _activity_alerts(self):
+        wd = getattr(self.engine, "watchdog", None)
+        if wd is None or not wd.alerts:
+            return
+        flags = wd.take_alerts()
+        f = next((x for x in flags if x["remote"]), flags[-1])   # remote-initiated ones first
+        if self.root is None:
+            if self.icon:
+                try:
+                    self.icon.notify(f["detail"], f["title"][:63])
+                except Exception:
+                    pass
+            return
+        if getattr(self, "apopup", None) is not None:
+            try:
+                self.apopup.destroy()
+            except Exception:
+                pass
+        tk = self.tk
+        P = self._palette()
+        F = P["font"]
+        w = tk.Toplevel(self.root)
+        self.apopup = w
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        color = "#7a1010" if f["remote"] else "#7a5a00"
+        w.configure(bg=color)
+        outer = tk.Frame(w, bg=P["bg"])
+        outer.pack(fill="both", expand=True, padx=2, pady=2)
+        bar = tk.Frame(outer, bg=color)
+        bar.pack(fill="x")
+        tk.Label(bar, text=" NetWarden - " + ("Activity from outside this PC" if f["remote"] else "Unusual activity"),
+                 fg="#ffffff", bg=color, font=(F, 9, "bold")).pack(side="left", pady=3)
+
+        def close():
+            try:
+                w.destroy()
+            except Exception:
+                pass
+            if self.apopup is w:
+                self.apopup = None
+        x = tk.Label(bar, text=" x ", fg="#ffffff", bg=color, font=(F, 9, "bold"), cursor="hand2")
+        x.pack(side="right")
+        x.bind("<Button-1>", lambda e: close())
+        body = tk.Frame(outer, bg=P["bg"], padx=14, pady=10)
+        body.pack(fill="both", expand=True)
+        tk.Label(body, text=f["title"], fg=P["text"], bg=P["bg"], font=(F, 10, "bold"), anchor="w",
+                 wraplength=400, justify="left").pack(fill="x")
+        tk.Label(body, text=f["detail"], fg=P["muted"], bg=P["bg"], font=(F, 8), anchor="w", wraplength=400,
+                 justify="left").pack(fill="x", pady=(4, 8))
+        if len(flags) > 1:
+            tk.Label(body, text=f"+ {len(flags) - 1} more in NetWarden > Pro > Alerts", fg=P["muted"], bg=P["bg"],
+                     font=(F, 8), anchor="w").pack(fill="x")
+        btns = tk.Frame(body, bg=P["bg"])
+        btns.pack(fill="x")
+
+        def ignore():
+            try:
+                self.engine.watchdog.ignore((f.get("exe") or "").split("\\")[-1] or f.get("app"))
+            except Exception:
+                pass
+            close()
+        tk.Button(btns, text="Open NetWarden", bg=P["face"], fg=P["text"], relief="raised" if P["classic"] else "flat",
+                  bd=2 if P["classic"] else 0, padx=10, font=(F, 9), command=lambda: (self.open_ui(), close())).pack(side="left")
+        if f.get("app") and f["kind"] != "remote":
+            tk.Button(btns, text="Ignore this app", bg=P["face"], fg=P["text"], relief="raised" if P["classic"] else "flat",
+                      bd=2 if P["classic"] else 0, padx=10, font=(F, 9), command=ignore).pack(side="left", padx=8)
+        tk.Button(btns, text="OK", bg=P["face"], fg=P["text"], relief="raised" if P["classic"] else "flat",
+                  bd=2 if P["classic"] else 0, padx=14, font=(F, 9), command=close).pack(side="right")
+        w.update_idletasks()
+        width = max(420, w.winfo_reqwidth())
+        height = w.winfo_reqheight()
+        area = _work_area()
+        x0 = (area[2] if area else w.winfo_screenwidth()) - width - 16
+        y0 = (area[3] if area else w.winfo_screenheight() - 48) - height - 16
+        w.geometry(f"{width}x{height}+{x0}+{y0}")
+        w.after(30000, close)
+
+    # ------------------------------------------------------------------ held sites: Continue or Leave
+    def _holds(self):
+        th = getattr(self.engine, "threats", None)
+        if th is None:
+            return
+        pending = th.pending()
+        ids = {h["id"] for h in pending}
+        if self.hpopup is not None and self.hpopup_id not in ids:
+            self._close_hold()          # answered in the main window
+        if not pending or self.hpopup is not None:
+            return
+        if self.root is None:
+            h = pending[0]
+            if self.icon and h["id"] not in self.notified:
+                self.notified.add(h["id"])
+                try:
+                    self.icon.notify(f"{h['what']} is a known {h['category_name'].lower()} site. It's on hold: "
+                                     f"open NetWarden to continue or leave.", "NetWarden: dangerous site stopped")
+                except Exception:
+                    pass
+            return
+        self._show_hold(pending[0], len(pending) - 1)
+
+    def _close_hold(self):
+        if self.hpopup is not None:
+            try:
+                self.hpopup.destroy()
+            except Exception:
+                pass
+        self.hpopup = None
+        self.hpopup_id = None
+
+    def _show_hold(self, h, more):
+        tk = self.tk
+        P = self._palette()
+        classic = P["classic"]
+        F = P["font"]
+        w = tk.Toplevel(self.root)
+        self.hpopup, self.hpopup_id = w, h["id"]
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        w.configure(bg="#7a1010")
+        outer = tk.Frame(w, bg=P["bg"], bd=2 if classic else 0, relief="raised" if classic else "flat")
+        outer.pack(fill="both", expand=True, padx=2, pady=2)
+        bar = tk.Frame(outer, bg="#7a1010")
+        bar.pack(fill="x")
+        tk.Label(bar, text=" NetWarden - Dangerous site stopped", fg="#ffffff", bg="#7a1010",
+                 font=(F, 10, "bold")).pack(side="left", pady=4)
+        if more:
+            tk.Label(bar, text=f"{more} more waiting ", fg="#ffd4d4", bg="#7a1010", font=(F, 8)).pack(side="right")
+        body = tk.Frame(outer, bg=P["bg"], padx=16, pady=12)
+        body.pack(fill="both", expand=True)
+        row = tk.Frame(body, bg=P["bg"])
+        row.pack(fill="x")
+        tk.Label(row, text="⛔", fg="#d02020", bg=P["bg"], font=(F, 26)).pack(side="left", padx=(0, 12))
+        info = tk.Frame(row, bg=P["bg"])
+        info.pack(side="left", fill="x", expand=True)
+        who = h.get("app") or "An app on this PC"
+        what = h["what"] if len(h["what"]) < 60 else h["what"][:57] + "…"
+        tk.Label(info, text=f"{who} is trying to open", fg=P["text"], bg=P["bg"], font=(F, 9), anchor="w").pack(fill="x")
+        tk.Label(info, text=what, fg=P["text"], bg=P["bg"], font=(F, 13, "bold"), anchor="w").pack(fill="x")
+        listed = ("It's on your watchlist." if h["category"] == "custom" else
+                  f"It's listed as {h['category_name'].lower()} by {h['source']}.")
+        tk.Label(body, text=listed, fg=P["warn"], bg=P["bg"], font=(F, 9, "bold"), anchor="w",
+                 wraplength=420, justify="left").pack(fill="x", pady=(10, 0))
+        tk.Label(body, text="NetWarden is holding the connection. Nothing loads until you choose. "
+                            "Sites like this steal passwords, card details or install malware.",
+                 fg=P["muted"], bg=P["bg"], font=(F, 8), anchor="w", wraplength=420, justify="left").pack(fill="x", pady=(2, 8))
+        remember = tk.BooleanVar(value=False)
+        tk.Checkbutton(body, text="Remember my choice for this site", variable=remember, anchor="w", fg=P["text"],
+                       bg=P["bg"], selectcolor=P["panel"], activebackground=P["bg"], activeforeground=P["text"],
+                       font=(F, 8), highlightthickness=0).pack(fill="x", pady=(0, 8))
+        btns = tk.Frame(body, bg=P["bg"])
+        btns.pack(fill="x")
+
+        def answer(action):
+            def f():
+                try:
+                    self.engine.threats.decide(h["id"], action, remember.get())
+                except KeyError:
+                    pass
+                except Exception as e:  # noqa: BLE001
+                    log.warning("hold decision failed: %s", e)
+                self._close_hold()
+            return f
+        if classic:
+            tk.Button(btns, text="Leave site (recommended)", bg=P["face"], fg=P["text"], relief="raised", bd=2,
+                      font=(F, 9, "bold"), padx=10, command=answer("leave")).pack(side="left")
+            tk.Button(btns, text="Continue anyway", bg=P["face"], fg="#a00000" if P["text"] == "#000000" else "#ff8080",
+                      relief="raised", bd=2, font=(F, 9), padx=10, command=answer("continue")).pack(side="right")
+        else:
+            tk.Button(btns, text="Leave site (recommended)", bg="#0e3a52", fg="#d5f0ff", relief="flat", bd=0, padx=16,
+                      pady=7, font=("Segoe UI Semibold", 10), cursor="hand2", command=answer("leave")).pack(side="left")
+            tk.Button(btns, text="Continue anyway", bg=P["panel"], fg="#ffb4b4", relief="flat", bd=0, padx=14, pady=7,
+                      font=("Segoe UI", 10), cursor="hand2", command=answer("continue")).pack(side="right")
+        w.update_idletasks()
+        width = max(460, w.winfo_reqwidth())
+        height = w.winfo_reqheight()
+        x0 = (w.winfo_screenwidth() - width) // 2
+        y0 = max(40, (w.winfo_screenheight() - height) // 3)
+        w.geometry(f"{width}x{height}+{x0}+{y0}")
+        try:
+            w.focus_force()
+        except Exception:
+            pass
+        try:
+            import winsound
+            winsound.MessageBeep(0x10)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ watchlist warnings
+    def _clipboard(self):
+        th = getattr(self.engine, "threats", None)
+        if th is None or self.root is None or not self.engine.settings.get("threat_check_clipboard", True):
+            return
+        try:
+            text = self.root.clipboard_get()
+        except Exception:
+            return  # empty, or not text
+        if text == self._clip_last:
+            return
+        self._clip_last = text
+        th.check_text(text, "clipboard")
+
+    def _threat_alerts(self):
+        th = getattr(self.engine, "threats", None)
+        if th is None or not th.alerts:
+            return
+        hits = th.take_alerts()
+        if self.root is None:
+            if self.icon:
+                h = hits[-1]
+                try:
+                    self.icon.notify(f"{h['what']} is listed as {h['category_name'].lower()} ({h['source']}).",
+                                     "NetWarden: dangerous site" + (" blocked" if h["blocked"] else ""))
+                except Exception:
+                    pass
+            return
+        if self.tpopup is not None:
+            try:
+                self.tpopup.destroy()
+            except Exception:
+                pass
+        self._show_threat(hits[-1], len(hits) - 1)
+
+    def _show_threat(self, h, more):
+        tk = self.tk
+        P = self._palette()
+        classic = P["classic"]
+        F = P["font"]
+        w = tk.Toplevel(self.root)
+        self.tpopup = w
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        w.configure(bg=P["frame"])
+        outer = tk.Frame(w, bg=P["bg"], bd=2 if classic else 0, relief="raised" if classic else "flat")
+        outer.pack(fill="both", expand=True, padx=0 if classic else 1, pady=0 if classic else 1)
+        red = "#7a1010" if classic else "#3a1416"
+        bar = tk.Frame(outer, bg=red)
+        bar.pack(fill="x", padx=2 if classic else 0, pady=2 if classic else 0)
+        title = "Dangerous site blocked" if h["blocked"] else "Warning: dangerous site"
+        tk.Label(bar, text=" NetWarden - " + title, fg="#ffffff", bg=red, font=(F, 9, "bold")).pack(side="left", pady=3)
+        x = tk.Label(bar, text=" x ", fg="#ffffff", bg=red, font=(F, 9, "bold"), cursor="hand2")
+        x.pack(side="right")
+        x.bind("<Button-1>", lambda e: close())
+        body = tk.Frame(outer, bg=P["bg"], padx=14, pady=10)
+        body.pack(fill="both", expand=True)
+        row = tk.Frame(body, bg=P["bg"])
+        row.pack(fill="x")
+        logo = self._app_logo(h.get("exe")) if h.get("exe") else None
+        if logo is not None:
+            w._logo = logo
+            tk.Label(row, image=logo, bg=P["bg"]).pack(side="left", padx=(0, 10))
+        else:
+            tk.Label(row, text="⚠", fg="#e0a000" if not classic else "#a00000", bg=P["bg"],
+                     font=(F, 22, "bold")).pack(side="left", padx=(0, 10))
+        info = tk.Frame(row, bg=P["bg"])
+        info.pack(side="left", fill="x", expand=True)
+        who = {"clipboard": "The link you copied", "check": "This link"}.get(h["kind"]) or             (h.get("app") or "Something on this PC") + (" is opening" if h["kind"] != "dns" else " looked up")
+        what = h["what"] if len(h["what"]) < 64 else h["what"][:61] + "…"
+        tk.Label(info, text=who, fg=P["text"], bg=P["bg"], font=(F, 9), anchor="w").pack(fill="x")
+        tk.Label(info, text=what, fg=P["text"], bg=P["bg"], font=P["bold"], anchor="w").pack(fill="x")
+        tk.Label(body, text=f"Listed as {h['category_name'].lower()} by {h['source']}.", fg=P["warn"], bg=P["bg"],
+                 font=(F, 9, "bold"), anchor="w", wraplength=380, justify="left").pack(fill="x", pady=(8, 0))
+        tip = ("NetWarden blocked it. If you trust this site, choose Trust." if h["blocked"] else
+               "Don't enter passwords or download files from it. Block it to stop every app from reaching it.")
+        tk.Label(body, text=tip, fg=P["muted"], bg=P["bg"], font=(F, 8), anchor="w", wraplength=380,
+                 justify="left").pack(fill="x", pady=(2, 8))
+        if more:
+            tk.Label(body, text=f"+ {more} more warning(s) in NetWarden > Watchlist", fg=P["muted"], bg=P["bg"],
+                     font=(F, 8), anchor="w").pack(fill="x")
+        btns = tk.Frame(body, bg=P["bg"])
+        btns.pack(fill="x", pady=(4, 0))
+        th = self.engine.threats
+
+        def close():
+            try:
+                w.destroy()
+            except Exception:
+                pass
+            if self.tpopup is w:
+                self.tpopup = None
+
+        def do(fn):
+            def f():
+                try:
+                    fn(h["entry"])
+                except Exception as e:  # noqa: BLE001
+                    log.warning("watchlist action failed: %s", e)
+                close()
+            return f
+
+        def mk(text, kind, cmd):
+            bg, fg = P["btn"][kind]
+            if classic:
+                return tk.Button(btns, text=text, bg=bg, fg=fg, activebackground=bg, activeforeground=fg,
+                                 relief="raised", bd=2, width=9, font=(F, 9), command=cmd)
+            return tk.Button(btns, text=text, bg=bg, fg=fg, activebackground=bg, activeforeground=fg, relief="flat",
+                             bd=0, padx=14, pady=5, font=("Segoe UI Semibold", 10), cursor="hand2", command=cmd)
+        if not h["blocked"]:
+            mk("Block it", "block", do(th.block)).pack(side="left")
+        mk("Trust", "later", do(th.trust)).pack(side="left", padx=8)
+        mk("OK", "allow", close).pack(side="right")
+        w.update_idletasks()
+        width = max(400, w.winfo_reqwidth())
+        height = w.winfo_reqheight()
+        area = _work_area()
+        if area:
+            x0, y0 = area[2] - width - 16, area[1] + 16
+        else:
+            x0, y0 = w.winfo_screenwidth() - width - 24, 24
+        w.geometry(f"{width}x{height}+{x0}+{y0}")
+        w.after(45000, close)
+        try:
+            import winsound
+            winsound.MessageBeep(0x30)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ prompts
     def _prompts(self):

@@ -28,6 +28,20 @@ DEFAULT_SETTINGS = {
     "resolve_hostnames": True,
     "notify_new_apps": True,
     "auto_update_check": True,      # look for a newer version on GitHub at start-up and twice a day
+    "threat_watch": True,           # warn about known malware / scam / ad sites and addresses
+    "threat_warn_ads": False,       # ad & tracker hits are logged; pop-ups only when this is on
+    "threat_block_malware": False,  # also block automatically, per category
+    "threat_block_scam": False,
+    "threat_block_ads": False,
+    "threat_block_custom": False,
+    "threat_ask_first": True,       # hold a dangerous site until the user chooses Continue or Leave
+    "threat_check_clipboard": True,  # check links copied to the clipboard
+    "threat_auto_update": True,     # download the lists daily
+    "watch_activity": True,         # flag large transfers, remote access and heavy resource use
+    "watch_remote": True,           # flag inbound remote-access sessions (RDP, SSH, VNC, AnyDesk...)
+    "watch_upload_mb": 200,         # flag an app that uploads more than this in 10 minutes
+    "watch_download_mb": 2000,      # ... or downloads more than this
+    "watch_cpu_pct": 50,            # ... or keeps the CPU this busy (half for remotely started programs)
 }
 THEMES = ("classic", "classic-dark", "modern")
 MAX_IPS_PER_RULE = 100
@@ -130,6 +144,10 @@ class Engine:
         self._enf_lock = threading.Lock()
         from .updater import Updater
         self.updater = Updater(self)
+        from .threats import Threats
+        self.threats = Threats(self, data)
+        from .watchdog import Watchdog
+        self.watchdog = Watchdog(self, data)
         # drop timed rules that expired while we were closed
         t = time.time()
         before = len(self.rules_store.data["rules"])
@@ -169,6 +187,8 @@ class Engine:
         mode = "simulation (demo data)" if self.sim else "live"
         self.log("info", f"NetWarden {__version__} started in {mode} mode.")
         self.updater.start()
+        self.threats.start()
+        self.watchdog.start()
         if not self.sim and not self.src.per_app_bytes():
             self.log("warn", "Per-app traffic counting is off: " + (self.src.sniffer_error or "sniffer unavailable"))
 
@@ -177,6 +197,8 @@ class Engine:
             return
         self.running = False
         self.updater.stop()
+        self.threats.stop()
+        self.watchdog.stop()
         try:
             self.usage.save()
             self.rules_store.save()
@@ -199,6 +221,7 @@ class Engine:
             try:
                 app_deltas, sys_delta = self.monitor.tick()
                 self._process_attempts()
+                self.threats.scan_connections(self.monitor)
                 with self.lock:
                     changed = self.usage.roll()
                     if changed:
@@ -736,6 +759,8 @@ class Engine:
             "settings": self.settings,
             "version": __version__,
             "update": self.updater.info(),
+            "threats": self.threats.info(),
+            "activity": self.watchdog.info(),
             "total": {k: round(v) for k, v in m.total.items()},
             "today": {"up": sysu["d"][0], "down": sysu["d"][1]},
             "month": {"up": sysu["m"][0], "down": sysu["m"][1]},
@@ -759,6 +784,7 @@ class Engine:
             s["connections"] = m.connection_list()
             s["endpoints"] = m.endpoint_list()
             s["dns"] = list(self.src.dns.recent)[:200]
+            s["checked"] = self.threats.checked_list()
             s["days"] = sorted(self.usage.data.get("days", {}).items())[-30:]
             s["unattributed"] = m.unattributed
             s["applied"] = len(self.applied)

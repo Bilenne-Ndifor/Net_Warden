@@ -9,7 +9,7 @@ if (qs.get("t")) { sessionStorage.setItem("nw_token", TOKEN); history.replaceSta
 const S = {
   mode: null, tab: "overview", data: null, shellKey: null,
   sort: { apps: ["rate", -1], conns: ["rate", -1], eps: ["rate", -1], rules: ["created_at", -1] },
-  filter: { apps: "", conns: "", eps: "", dns: "", log: "", proto: "", cstate: "" },
+  filter: { apps: "", conns: "", eps: "", dns: "", log: "", sites: "", proto: "", cstate: "" },
   freeze: false, showIdle: false, pointerDown: false, failures: 0, lastOk: 0,
 };
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -598,6 +598,13 @@ function renderHeader() {
   else if (!d.admin) { pill.className = "pill warn"; pill.textContent = "Monitor only — not Administrator"; }
   else { pill.className = "pill ok"; pill.textContent = active ? `Protecting · ${active} rule${active > 1 ? "s" : ""} active` : "Watching · no blocks"; }
   let n = "";
+  for (const h of (d.threats?.pending || [])) {
+    n += `<div class="notice hold"><b>⛔ Stopped: ${esc(h.app || "an app")} is trying to open ${esc(h.what)}</b> —
+      ${h.category === "custom" ? "it's on your watchlist" : `listed as ${esc(h.category_name.toLowerCase())} by ${esc(h.source)}`}. Nothing loads until you choose.
+      <span class="hold-acts"><button class="btn sm primary" data-act="holdDecide" data-id="${esc(h.id)}" data-a="leave">Leave site</button>
+      <button class="btn sm danger" data-act="holdDecide" data-id="${esc(h.id)}" data-a="continue">Continue anyway</button>
+      <button class="btn sm ghost" data-act="holdDecide" data-id="${esc(h.id)}" data-a="continue" data-r="1">Always trust this site</button></span></div>`;
+  }
   const up = d.update || {};
   if (up.busy && up.busy !== "checking") S.updating = true;
   if (S.failures > 2) n += S.updating ? `<div class="notice info">NetWarden is updating. It restarts by itself and opens a new window, so you can close this one.</div>`
@@ -619,6 +626,8 @@ function beginnerShell() {
   return `<div class="b-wrap">
     <div id="b-banner"></div>
     <div id="b-requests"></div>
+    <div id="b-threats"></div>
+    <div id="b-activity"></div>
     <section class="card"><h2>Protection</h2><p class="sub">Choose how strict NetWarden is. You can change this any time, also from the tray icon near the clock.</p><div id="b-modes"></div></section>
     <section class="card hidden" id="b-allowed-card"><h2>Allowed apps</h2><div style="display:flex;align-items:center;gap:10px;margin-bottom:12px"><p class="sub" style="flex:1;margin:0">These apps can connect while block-all is on.</p><button class="btn primary" data-act="addAllowed">Choose apps…</button></div><div id="b-allowed"></div></section>
     <section class="card hero">
@@ -645,6 +654,15 @@ function beginnerUpdate() {
     <p class="sub">They're blocked until you decide. Allow the ones you trust.</p><div class="applist">${[...byApp.values()].map((g) => `<div class="approw req">
       ${avatar({ name: g.app_name, friendly: g.app_name, exe: g.app })}<div style="min-width:0"><div class="name">${esc(g.app_name)}</div><div class="what">Tried ${esc((g.dests || []).slice(0, 2).join(", "))} · ${g.n} attempt${g.n > 1 ? "s" : ""}</div></div>
       <div></div><div></div><div class="acts"><button class="btn" data-act="reqLater" data-id="${g.all[0].id}">Later</button><button class="btn danger" data-act="reqApp" data-action="deny" data-app="${esc(g.app)}" data-name="${esc(g.app_name)}">Block</button><button class="btn ok" data-act="reqApp" data-action="allow" data-app="${esc(g.app)}" data-name="${esc(g.app_name)}">Allow</button></div></div>`).join("")}</div></section>` : "");
+  const tw = d.threats || {};
+  const recent = (tw.hits || []).filter((h) => Date.now() / 1000 - h.t < 86400 && (h.category !== "ads" || d.settings.threat_warn_ads || h.blocked)).slice(0, 5);
+  setHTML($("#b-threats"), recent.length ? `<section class="card req-card"><h2>Dangerous sites today</h2>
+    <p class="sub">These sites are on public lists of malware and scam sites. Don't enter passwords or download anything from them.</p><div class="applist">${recent.map((h) => `<div class="approw req">
+      ${avatar({ name: h.app || h.what, friendly: h.app || h.what, exe: h.exe })}<div style="min-width:0"><div class="name">${esc(h.what)}</div><div class="what">${esc(h.app || (h.kind === "clipboard" ? "Copied link" : "Looked up by this PC"))} · ${esc(h.category_name)}${h.category === "custom" ? "" : " · " + esc(h.source)}</div></div>
+      <div></div><div></div><div class="acts">${h.blocked || (tw.blocked || []).includes(h.entry) ? '<span class="state active">blocked</span>' : `<button class="btn danger" data-act="wBlock" data-v="${esc(h.entry)}">Block</button>`}<button class="btn" data-act="wTrustV" data-v="${esc(h.entry)}">Trust</button></div></div>`).join("")}</div></section>` : "");
+  const af = (d.activity?.flags || []).filter((f) => Date.now() / 1000 - f.t < 86400 && f.severity !== "info").slice(0, 3);
+  setHTML($("#b-activity"), af.length ? `<section class="card"><h2>Unusual activity today</h2><div class="applist">${af.map((f) => `<div class="rulerow">
+      <div class="icon ${f.remote ? "block" : "throttle"}">${f.remote ? "⚠" : "↯"}</div><div class="t"><b>${esc(f.title)}</b><div>${esc(f.detail)}</div></div></div>`).join("")}</div></section>` : "");
   setHTML($("#b-modes"), modeCards(false));
   const showAllowed = ld.mode !== "off";
   $("#b-allowed-card").classList.toggle("hidden", !showAllowed);
@@ -720,7 +738,7 @@ function beginnerUpdate() {
 }
 
 // ------------------------------------------------------------------ PRO
-const TABS = [["overview", "Overview"], ["perms", "Permissions"], ["apps", "Apps"], ["conns", "Connections"], ["eps", "Endpoints"], ["rules", "Rules"], ["dns", "DNS"], ["log", "Activity"], ["settings", "Settings"]];
+const TABS = [["overview", "Overview"], ["perms", "Permissions"], ["apps", "Apps"], ["conns", "Connections"], ["eps", "Endpoints"], ["rules", "Rules"], ["dns", "DNS"], ["sites", "Checked sites"], ["watch", "Watchlist"], ["alerts", "Alerts"], ["log", "Activity"], ["settings", "Settings"]];
 function proShell() {
   const tb = {
     overview: `<div class="toolbar"><button class="btn pause" data-act="pauseMenu">⏸ Pause internet…</button><button class="btn primary" data-act="newRule">+ New rule</button><div class="spacer"></div><span class="faint" id="p-uptime"></span></div>`,
@@ -733,18 +751,26 @@ function proShell() {
     rules: `<div class="toolbar"><button class="btn primary" data-act="newRule">+ New rule</button><button class="btn pause" data-act="pauseMenu">⏸ Pause internet…</button><div class="spacer"></div><button class="btn danger" data-act="cleanup">Remove all rules</button></div>`,
     dns: `<div class="toolbar"><input class="input" id="f-dns" placeholder="Filter domains / IPs…" style="width:320px" value="${esc(S.filter.dns)}"><div class="spacer"></div><span class="faint">Learned from DNS answers seen on the network</span></div>`,
     log: `<div class="toolbar"><input class="input" id="f-log" placeholder="Filter activity…" style="width:320px" value="${esc(S.filter.log)}"></div>`,
+    sites: `<div class="toolbar"><input class="input" id="f-sites" placeholder="Filter site, app, IP…" style="width:320px" value="${esc(S.filter.sites)}">
+      <label class="faint" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="f-sites-listed"> Only listed sites</label><div class="spacer"></div><span class="faint" id="p-count"></span></div>`,
+    watch: `<div class="toolbar"><input class="input" id="w-q" placeholder="Paste a link, site or IP address…" style="width:360px">
+      <button class="btn primary" data-act="wCheck">Check</button><button class="btn" data-act="wAdd" title="Warn me whenever anything opens this">Add to my watchlist</button>
+      <button class="btn" data-act="wTrust" title="Never warn about this">Trust</button><div class="spacer"></div><button class="btn" data-act="wUpdate">Update lists now</button></div>
+      <div id="w-result"></div>`,
+    alerts: `<div class="toolbar"><span class="faint">Flag apps that, within 10 minutes, upload more than</span><input class="input num" id="a-up" type="number" min="1" style="width:80px" value="${S.data?.settings?.watch_upload_mb ?? 200}"><span class="faint">MB or download more than</span><input class="input num" id="a-down" type="number" min="1" style="width:90px" value="${S.data?.settings?.watch_download_mb ?? 2000}"><span class="faint">MB; programs using more than</span><input class="input num" id="a-cpu" type="number" min="5" max="100" style="width:70px" value="${S.data?.settings?.watch_cpu_pct ?? 50}"><span class="faint">% CPU.</span><button class="btn" data-act="alertSave">Save</button></div>`,
     settings: "",
     perms: "",
   }[S.tab];
   return `<nav class="tabs" id="p-tabs"></nav>${tb}<div id="p-body"></div>`;
 }
 function bindProInputs() {
-  for (const k of ["apps", "conns", "eps", "dns", "log"]) {
+  for (const k of ["apps", "conns", "eps", "dns", "log", "sites"]) {
     const el = $("#f-" + k);
     if (el) el.oninput = () => { S.filter[k] = el.value; render(true); };
   }
   const p = $("#f-proto"); if (p) { p.value = S.filter.proto; p.onchange = () => { S.filter.proto = p.value; render(true); }; }
   const c = $("#f-cstate"); if (c) { c.value = S.filter.cstate; c.onchange = () => { S.filter.cstate = c.value; render(true); }; }
+  const ol = $("#f-sites-listed"); if (ol) { ol.checked = !!S.onlyListed; ol.onchange = () => { S.onlyListed = ol.checked; render(true); }; }
   const f = $("#f-freeze"); if (f) { f.checked = S.freeze; f.onchange = () => { S.freeze = f.checked; }; }
 }
 function th(table, key, label, cls = "") {
@@ -761,10 +787,10 @@ function stateBadge(st) { return `<span class="state ${esc(st.state)}" title="${
 
 function proUpdate() {
   const d = S.data;
-  const counts = { perms: (d.lockdown?.pending || []).length || undefined, apps: d.apps.length, conns: (d.connections || []).length, eps: (d.endpoints || []).length, rules: d.rules.length, dns: (d.dns || []).length };
+  const counts = { sites: (d.checked || []).length || undefined, alerts: d.activity?.today || undefined, watch: d.threats?.today || undefined, perms: (d.lockdown?.pending || []).length || undefined, apps: d.apps.length, conns: (d.connections || []).length, eps: (d.endpoints || []).length, rules: d.rules.length, dns: (d.dns || []).length };
   setHTML($("#p-tabs"), TABS.map(([k, l]) => `<button data-act="tab" data-tab="${k}" class="${S.tab === k ? "on" : ""}">${l}${counts[k] !== undefined ? `<span class="n">${counts[k]}</span>` : ""}</button>`).join(""));
   const body = $("#p-body");
-  const fn = { perms: proPerms, overview: proOverview, apps: proApps, conns: proConns, eps: proEps, rules: proRules, dns: proDns, log: proLog, settings: proSettings }[S.tab];
+  const fn = { perms: proPerms, overview: proOverview, apps: proApps, conns: proConns, eps: proEps, rules: proRules, dns: proDns, sites: proSites, watch: proWatch, alerts: proAlerts, log: proLog, settings: proSettings }[S.tab];
   fn(body, d);
 }
 
@@ -937,6 +963,114 @@ function proDns(body, d) {
       <td class="acts"><button class="btn sm danger" data-act="blockHost" data-host="${esc(x.host)}">Block domain</button></td></tr>`).join("")
       || `<tr><td colspan="4" class="empty">${d.per_app_bytes ? "No DNS answers seen yet." : "DNS logging needs the packet sniffer (WinDivert)."}</td></tr>`}</tbody></table></div>`);
 }
+// ------------------------------------------------------------------ watchlist (malware / scam / ad sites)
+const CAT_CHIP = { malware: "blocked", scam: "paused", ads: "idle", custom: "cap" };
+const HIT_HOW = { dns: "looked up", connection: "connected to", clipboard: "copied link", check: "checked" };
+function catChip(c, name) { return `<span class="chip ${CAT_CHIP[c] || ""}">${esc(name || c)}</span>`; }
+function proWatch(body, d) {
+  const w = d.threats || {};
+  const s = d.settings;
+  const row = (key, t, sub) => `<div class="settings-row"><div class="t"><b>${t}</b><div>${sub}</div></div><label class="switch"><input type="checkbox" data-act="setting" data-key="${key}" ${s[key] ? "checked" : ""}><span></span></label></div>`;
+  const total = (w.domains || 0) + (w.ips || 0);
+  const hits = (w.hits || []).map((h) => `<tr><td class="num faint">${when(h.t)}</td>
+      <td>${h.exe ? avatar({ name: h.app, friendly: h.app, exe: h.exe }, "mini-av") : ""}${esc(h.app || (h.kind === "clipboard" ? "Clipboard" : h.kind === "dns" ? "DNS lookup" : "—"))}</td>
+      <td class="faint">${esc(HIT_HOW[h.kind] || h.kind)}</td><td class="wrap"><b>${esc(h.what)}</b>${h.entry !== h.what ? `<div class="path num">listed: ${esc(h.entry)}</div>` : ""}</td>
+      <td>${catChip(h.category, h.category_name)}</td><td class="faint wrap">${esc(h.source)}</td>
+      <td class="acts">${h.blocked || (w.blocked || []).includes(h.entry) ? '<span class="state active">blocked</span>' : `<button class="btn sm danger" data-act="wBlock" data-v="${esc(h.entry)}">Block</button>`}
+        <button class="btn sm" data-act="wTrustV" data-v="${esc(h.entry)}">Trust</button></td></tr>`).join("");
+  const feeds = (w.feeds || []).map((f) => `<tr><td>${esc(f.name)}</td><td>${catChip(f.category, w.categories?.[f.category])}</td>
+      <td class="r num">${(f.count || 0).toLocaleString()}</td><td class="faint">${f.updated ? ago(f.updated) : "never"}</td>
+      <td class="${f.error ? "up" : "faint"} wrap">${f.error ? esc(f.error) : "ok"}</td></tr>`).join("");
+  const list = (arr, act, label, fmt = (x) => x) => arr.length ? arr.map((x) => `<div class="rulerow"><div class="t"><b class="num">${esc(fmt(x))}</b></div><button class="btn sm" data-act="${act}" data-v="${esc(typeof x === "string" ? x : x.value)}">${label}</button></div>`).join("") : '<div class="empty">None yet.</div>';
+  setHTML(body, `<div class="pro-grid"><div style="display:grid;gap:16px;align-content:start">
+    <div class="card"><h2>Warnings <span class="faint" style="font-weight:400;font-size:12px">${w.enabled ? `${total.toLocaleString()} dangerous sites and addresses on the watchlist${w.busy ? " · " + esc(w.busy) + "…" : ""}` : "Watchlist is off"}</span></h2>
+      <p class="sub">NetWarden checks every site an app looks up or connects to, and links you copy, against public lists of malware, scam and ad sites. It warns you first; <b>Block</b> stops every app from reaching the site.</p>
+      <div class="tablewrap"><table class="t"><thead><tr><th>When</th><th>App</th><th>What</th><th>Site / link</th><th>Listed as</th><th>Source</th><th></th></tr></thead>
+      <tbody>${hits || `<tr><td colspan="7" class="empty">${w.loaded ? "No dangerous sites seen. NetWarden warns you here and with a pop-up." : "Loading the lists…"}</td></tr>`}</tbody></table></div></div>
+    <div class="card"><h2>Lists</h2><div class="tablewrap"><table class="t"><thead><tr><th>List</th><th>Category</th><th class="r">Entries</th><th>Updated</th><th>Status</th></tr></thead><tbody>${feeds}</tbody></table></div>
+      <p class="faint" style="font-size:12px;margin-top:8px">Lists are downloaded once a day from the security projects named above. Big platforms (Google, GitHub, Dropbox, Discord…) are never flagged as a whole, even when someone hosts malware there.</p></div>
+  </div><div style="display:grid;gap:16px;align-content:start">
+    <div class="card"><h2 style="margin-bottom:6px">Protection</h2>
+      ${row("threat_watch", "Watch for dangerous sites", "Check lookups, connections and copied links against the lists.")}
+      ${row("threat_ask_first", "Stop and ask before a dangerous site opens", w.gate ? "The connection is held until you choose Continue or Leave." : esc(w.gate_error || "Needs NetWarden running as Administrator."))}
+      ${row("threat_check_clipboard", "Check links I copy", "Warn when a link you copy is a known malware or scam link.")}
+      ${row("threat_warn_ads", "Warn about ad & tracker sites", "Off: ad sites are only listed here. On: pop-ups for them too (there are many).")}
+      ${row("threat_block_malware", "Block malware sites automatically", "Adds them to the 'Watchlist blocks' firewall rule as soon as they are looked up.")}
+      ${row("threat_block_scam", "Block scam / phishing sites automatically", "Same, for phishing and fake shops.")}
+      ${row("threat_block_ads", "Block ad & tracker sites automatically", "Works like an ad blocker for every app. Some sites may break.")}
+      ${row("threat_block_custom", "Block my watchlist automatically", "Entries you added yourself.")}
+      ${row("threat_auto_update", "Update lists daily", "Download fresh copies of the lists once a day.")}</div>
+    <div class="card"><h2>My watchlist</h2><p class="sub">Sites, links, IPs or ranges you want to be warned about. Add them with the box above.</p>${list(w.custom || [], "wRemove", "Remove", (x) => x.value)}</div>
+    <div class="card"><h2>Blocked by the watchlist</h2>${list(w.blocked || [], "wUnblock", "Unblock")}</div>
+    <div class="card"><h2>Trusted</h2><p class="sub">Never flagged.</p>${list(w.trusted || [], "wUntrust", "Remove")}</div>
+  </div></div>`);
+}
+const wq = () => ($("#w-q")?.value || "").trim();
+H.holdDecide = (d) => act(api("POST", "/api/threats/decide", { id: d.id, action: d.a, remember: d.r === "1" }),
+  d.a === "leave" ? "Left the site: it stays blocked" : d.r === "1" ? "Continuing; this site is trusted from now on" : "Continuing to the site");
+H.wCheck = async () => {
+  const q = wq(); if (!q) return toast("Paste a link, site or IP address first", { err: true });
+  try {
+    const r = await api("POST", "/api/threats/check", { value: q });
+    setHTML($("#w-result"), r.listed
+      ? `<div class="notice"><b>${esc(r.entry)}</b> is listed as <b>${esc(r.category_name.toLowerCase())}</b> by ${esc(r.source)}. Don't open it. <button class="btn sm danger" data-act="wBlock" data-v="${esc(r.entry)}" style="margin-left:8px">Block it</button></div>`
+      : `<div class="notice info">${r.trusted ? "You trust this site." : `Not on any list${r.host ? ` (${esc(r.host)})` : ""}. That doesn't prove it's safe, only that it isn't a known malware, scam or ad site.`}</div>`);
+  } catch (e) { toast(e.message, { err: true }); }
+};
+H.wAdd = () => { const q = wq(); if (q) act(api("POST", "/api/threats/custom", { value: q }), "Added to your watchlist"); };
+H.wTrust = () => { const q = wq(); if (q) act(api("POST", "/api/threats/trust", { value: q }), "Trusted"); };
+H.wTrustV = (d) => act(api("POST", "/api/threats/trust", { value: d.v }), "Trusted: it won't be flagged again");
+H.wBlock = (d) => act(api("POST", "/api/threats/block", { value: d.v }), "Blocked for every app");
+H.wUnblock = (d) => act(api("POST", "/api/threats/unblock", { value: d.v }), "Unblocked");
+H.wUntrust = (d) => act(api("POST", "/api/threats/untrust", { value: d.v }), "Removed");
+H.wRemove = (d) => act(api("POST", "/api/threats/custom_remove", { value: d.v }), "Removed");
+H.wUpdate = () => act(api("POST", "/api/threats/update"), "Downloading fresh lists…");
+
+// ------------------------------------------------------------------ checked sites: every site an app connected to
+function proSites(body, d) {
+  const q = S.filter.sites;
+  const rows = (d.checked || []).filter((r) => (!S.onlyListed || r.result !== "clean") && match(q, r.site, r.app, r.ip, r.result_name));
+  const pc = $("#p-count"); if (pc) pc.textContent = `${rows.length} of ${(d.checked || []).length} sites`;
+  const blocked = d.threats?.blocked || [];
+  setHTML(body, `<div class="tablewrap"><table class="t"><thead><tr><th>Last seen</th><th>App</th><th>Site</th><th>Address</th><th>Checked against the lists</th><th class="r">Times</th><th></th></tr></thead><tbody>
+    ${rows.slice(0, 400).map((r) => `<tr><td class="num faint">${when(r.t)}</td>
+      <td>${avatar({ name: r.app, friendly: r.app, exe: r.exe }, "mini-av")}${esc(r.app || "—")}</td>
+      <td><b>${esc(r.site)}</b></td><td class="num faint">${esc(r.ip)}:${r.port}</td>
+      <td>${r.result === "clean" ? '<span class="chip okc">Not listed</span>' : `${catChip(r.result, r.result_name)} <span class="faint">${esc(r.source || "")}</span>`}</td>
+      <td class="r num">${r.count}</td>
+      <td class="acts">${blocked.includes(r.entry || r.site) ? '<span class="state active">blocked</span>' : `<button class="btn sm danger" data-act="wBlock" data-v="${esc(r.entry || r.site)}">Block site</button>`}</td></tr>`).join("")
+      || `<tr><td colspan="7" class="empty">${d.threats?.enabled ? "No connections checked yet." : "Turn on the watchlist (Watchlist tab) to check sites."}</td></tr>`}</tbody></table></div>`);
+}
+
+// ------------------------------------------------------------------ unusual activity (transfers, remote access, CPU/disk)
+const ALERT_KIND = { transfer: "Data transfer", remote: "Remote access", cpu: "CPU", disk: "Disk" };
+function proAlerts(body, d) {
+  const a = d.activity || {};
+  const s = d.settings;
+  const row = (key, t, sub) => `<div class="settings-row"><div class="t"><b>${t}</b><div>${sub}</div></div><label class="switch"><input type="checkbox" data-act="setting" data-key="${key}" ${s[key] ? "checked" : ""}><span></span></label></div>`;
+  const rows = (a.flags || []).map((f) => `<tr><td class="num faint">${when(f.t)}</td>
+    <td>${f.remote ? '<span class="chip blocked">From outside</span>' : `<span class="chip ${f.severity === "info" ? "idle" : "limited"}">On this PC</span>`}</td>
+    <td>${esc(ALERT_KIND[f.kind] || f.kind)}</td>
+    <td class="wrap"><b>${esc(f.title)}</b><div class="faint">${esc(f.detail)}</div></td>
+    <td class="acts">${f.app && f.kind !== "remote" ? `<button class="btn sm" data-act="alertIgnore" data-v="${esc((f.exe || "").split("\\").pop() || f.app)}">Ignore app</button>` : ""}</td></tr>`).join("");
+  setHTML(body, `<div class="pro-grid"><div class="card"><h2>Unusual activity</h2>
+      <p class="sub">Large uploads and downloads, remote access to this PC, and programs that keep the processor or disk busy. <b>From outside</b> means another computer started it: it connected in to this PC, or the program was launched remotely.</p>
+      <div class="tablewrap"><table class="t"><thead><tr><th>When</th><th>Origin</th><th>Kind</th><th>What happened</th><th></th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="5" class="empty">Nothing unusual so far.</td></tr>'}</tbody></table></div></div>
+    <div style="display:grid;gap:16px;align-content:start"><div class="card"><h2 style="margin-bottom:6px">Watch for</h2>
+      ${row("watch_activity", "Unusual activity", "Large transfers and heavy CPU / disk use (thresholds above).")}
+      ${row("watch_remote", "Remote access", "Someone connecting to this PC with Remote Desktop, SSH, VNC, file sharing, AnyDesk, TeamViewer…")}</div>
+      <div class="card"><h2>Ignored apps</h2>${(a.ignored || []).map((x) => `<div class="rulerow"><div class="t"><b>${esc(x)}</b></div><button class="btn sm" data-act="alertUnignore" data-v="${esc(x)}">Watch again</button></div>`).join("") || '<div class="empty">None.</div>'}</div></div></div>`);
+}
+H.alertSave = () => {
+  const v = (id) => parseInt($(id)?.value, 10);
+  const b = { watch_upload_mb: v("#a-up"), watch_download_mb: v("#a-down"), watch_cpu_pct: v("#a-cpu") };
+  if (Object.values(b).some((x) => !(x > 0))) return toast("Enter whole numbers above zero", { err: true });
+  act(api("POST", "/api/settings", b), "Saved");
+};
+H.alertIgnore = (d) => act(api("POST", "/api/activity/ignore", { value: d.v }), `${d.v} won't be flagged any more`);
+H.alertUnignore = (d) => act(api("POST", "/api/activity/unignore", { value: d.v }), "Watching it again");
+
 function proLog(body, d) {
   const q = S.filter.log;
   const rows = d.events.filter((e) => match(q, e.msg, e.kind));

@@ -458,3 +458,9 @@ body.theme-classic.classic-dark {
 .theme-classic ::-webkit-scrollbar-track { background: repeating-conic-gradient(var(--c-face) 0 25%, var(--c-hl) 0 50%) 0 0 / 2px 2px; }
 .theme-classic ::-webkit-scrollbar-thumb { background: var(--c-face); box-shadow: var(--raised); }
 .theme-classic ::-webkit-scrollbar-corner { background: var(--c-face); }
+
+/* held dangerous site: decision banner */
+.notice.hold { border-color: #a12a2a; background: #2b1113; color: #ffd4d4; }
+.notice.hold .hold-acts { display: inline-flex; gap: 6px; margin-left: 10px; flex-wrap: wrap; vertical-align: middle; }
+.theme-classic .notice.hold { background: #fff0f0; color: #000; border: 2px solid #a00000; }
+.theme-classic.classic-dark .notice.hold { background: #3a1416; color: var(--c-text); }

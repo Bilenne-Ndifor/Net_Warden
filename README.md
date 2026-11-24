@@ -25,6 +25,37 @@ Switch between the **Beginner** and **Pro** interfaces at the top right of the w
 
 To **uninstall**, go to Settings → Apps → NetWarden → Uninstall. This restores Windows Firewall's normal settings and removes everything NetWarden added.
 
+## Watchlist: malware, scam and ad sites
+
+NetWarden checks the sites your apps open against public lists of known **malware**, **scam / phishing** and **ad** sites (about 230,000 entries). The lists come from URLhaus (abuse.ch), Feodo Tracker, Emerging Threats, Phishing Army, the malware-filter phishing list, OpenPhish and StevenBlack, and are updated daily.
+
+- **What gets checked:**
+  - every DNS lookup, which happens *before* the app connects, so the warning comes first;
+  - every address apps connect to;
+  - **links you copy** to the clipboard.
+- **Stop and ask (on by default):** when an app opens a malware, scam or watchlist site, NetWarden **holds the connection**. A pop-up in the middle of the screen asks **Leave site** or **Continue anyway**, and nothing loads until you answer. Tick *Remember my choice* to block or trust the site for good. The same question appears as a red banner in the window. Browsers usually keep waiting, so *Continue* lets the page load right away; if a page gave up, reload it. This needs NetWarden running as Administrator (the installed copy does).
+- **When something matches without stopping:** for ad sites, or with *Stop and ask* turned off, a red warning pop-up names the app, the site and the list it's on, with **Block it** / **Trust** buttons. Everything also shows up in **Pro → Watchlist** and, for the last day, as a card in Beginner mode.
+- **Automatic blocking:** you can turn it on per category. Blocked sites go into one firewall rule, *Watchlist blocks*. Ad sites are only listed by default; turn on their warnings or blocking for ad-blocker behaviour.
+- **Checked sites:** **Pro → Checked sites** lists every site an app connected to, with the app, the address, how often, and the result of the check. You can filter it, show only listed sites, and block any site from there.
+- **Your own entries:** **Pro → Watchlist** lets you check any link, add sites, links, IPs or ranges to **My watchlist**, and **Trust** sites so they're never flagged.
+- **No false alarms on big platforms:** Google, GitHub, Dropbox, Discord and similar sites are never flagged as a whole, even though malware is often hosted on them.
+
+## Unusual activity: large transfers, remote access, heavy CPU / disk
+
+NetWarden flags activity in **Pro → Alerts**, with a pop-up and, for the last day, a card in Beginner mode:
+
+- **Large uploads and downloads:** more than 200 MB uploaded or 2 GB downloaded by one app within 10 minutes. You can change both limits.
+- **Remote access:** another computer connected to this PC with Remote Desktop, SSH, VNC, file sharing, PowerShell remoting or FTP, or a remote-control app (AnyDesk, TeamViewer, RustDesk…) that is actively sharing the screen.
+- **Heavy CPU or disk use:** a program that keeps the processor busy (50% for 2 minutes by default) or reads and writes heavily.
+
+Activity started **from outside the PC** is marked **From outside** and shown in red. That means another computer connected in (for example, someone copying files off this PC over file sharing), or the program was launched in a Remote Desktop session or remotely through WMI, PsExec, WinRM or SSH. Those programs are flagged at half the CPU limit and after 30 seconds. **Ignore app** silences an app you trust.
+
+On Android, NetWarden flags large uploads and downloads per app, and marks transfers by apps that weren't on screen. Android doesn't let apps see other apps' CPU use, or connections made into the phone.
+
+## Android app
+
+`mobile/` holds **NetWarden for Android**, which brings the same watchlist to a phone. It uses a local DNS-only VPN that warns about or blocks listed sites, and it can check links shared to it. To build it, run `mobile\setup-toolchain.ps1` once, then `mobile\build-android.ps1`. The APK appears at `dist\NetWarden-android.apk`. See [mobile/README.md](mobile/README.md).
+
 ## Updating
 
 **Installed copy (one click).** NetWarden checks GitHub for a newer version at start-up and twice a day. When there is one, a notice appears in the window: click **Install update**. You can also check yourself under **Pro → Settings → Updates**. The update downloads the new version, runs its installer quietly, and restarts NetWarden. Your rules, groups, settings and usage history are kept. Nothing is installed without your click, and you can turn the automatic check off in the same place. In block-all mode, NetWarden briefly allows only its own connection to GitHub while it checks or downloads.
@@ -118,6 +149,7 @@ run.bat / demo.bat / setup.bat
 cleanup.bat / cleanup.ps1    emergency undo
 update.bat                   git pull + reinstall (for a git clone)
 release.bat / release.ps1    publish a new version (bump, tag, push)
+mobile/                      Android app (Flutter + Kotlin DNS filter); tools/ and dist/ are not in git
 netwarden/
   __main__.py   start-up, --background, --open launcher, single instance, logging
   engine.py     rules, timers, data caps, block-all policy, firewall/QoS reconcile
@@ -125,6 +157,7 @@ netwarden/
   agent.py      tray icon + permission pop-ups
   monitor.py    per-app / connection / endpoint statistics
   winapi.py     Windows Firewall, QoS, WinDivert, event-5157 watcher, TCP reset
+  threats.py    watchlist: malware / scam / ad lists, matching, warnings, blocking
   updater.py    update check + one-click install from GitHub
   icons.py      program icons for the window and pop-ups
   rules.py, dnsparse.py, server.py, sim.py, util.py

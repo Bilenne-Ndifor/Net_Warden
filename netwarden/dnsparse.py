@@ -76,6 +76,7 @@ class DnsMap:
         self._rdns: dict[str, str | None] = {}
         self._rdns_pending: set[str] = set()
         self.reverse_enabled = True
+        self.listeners = []  # callables(host, ips) run after each DNS answer (threat watchlist)
 
     def learn(self, host: str, ips):
         if not host or not ips:
@@ -91,6 +92,11 @@ class DnsMap:
                 if len(hs) > 64:  # keep only a recent handful per host (CDNs rotate addresses)
                     hs.pop()
             self.recent.appendleft({"t": time.time(), "host": host, "ips": list(ips)[:8]})
+        for fn in self.listeners:
+            try:
+                fn(host, ips)
+            except Exception:
+                pass
 
     def host_for(self, ip: str) -> str | None:
         h = self.ip2host.get(ip)

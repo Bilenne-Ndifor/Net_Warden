@@ -24,3 +24,9 @@ desktop.ini
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Build toolchains (Flutter, JDK, Android SDK) and build output
+tools/
+mobile/build/
+mobile/.dart_tool/
+dist/

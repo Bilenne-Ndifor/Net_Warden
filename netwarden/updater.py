@@ -190,10 +190,11 @@ class Updater:
 
 
 class _TempAllow:
-    """While block-all is on, let only NetWarden's Python reach GitHub, for one request."""
+    """While block-all is on, let only NetWarden's Python reach the given hosts (default: GitHub)."""
 
-    def __init__(self, engine):
+    def __init__(self, engine, hosts=HOSTS):
         self.engine = engine
+        self.hosts = hosts
         self.added = False
 
     def __enter__(self):
@@ -205,7 +206,7 @@ class _TempAllow:
         if not on:
             return self
         ips = set()
-        for h in HOSTS:
+        for h in self.hosts:
             try:
                 for fam, *_r, sa in socket.getaddrinfo(h, 443, proto=socket.IPPROTO_TCP):
                     ips.add(sa[0].split("%")[0])

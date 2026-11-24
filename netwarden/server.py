@@ -137,6 +137,14 @@ def make_server(engine, port: int, token: str, on_quit, on_open=None):
                     return self._json(engine.updater.check())
                 if p == "/api/update/install":
                     return self._json(engine.updater.install_async())
+                if p == "/api/activity/ignore":
+                    engine.watchdog.ignore(b.get("value"))
+                    return self._json({"ok": True})
+                if p == "/api/activity/unignore":
+                    engine.watchdog.unignore(b.get("value"))
+                    return self._json({"ok": True})
+                if p.startswith("/api/threats/"):
+                    return self._json(self._threats_post(p[len("/api/threats/"):], b, engine.threats))
                 if p == "/api/usage/reset":
                     engine.usage.reset(b.get("key"))
                     return self._json({"ok": True})
@@ -154,6 +162,33 @@ def make_server(engine, port: int, token: str, on_quit, on_open=None):
                 return self._json({"error": "needs confirmation", "confirm": e.reasons}, 409)
             except (ValueError, KeyError) as e:
                 return self._json({"error": str(e).strip("'")}, 400)
+
+        def _threats_post(self, what, b, th):
+            v = b.get("value", "")
+            if what == "update":
+                threading.Thread(target=th.update, daemon=True).start()
+                return {"ok": True}
+            if what == "check":
+                return th.check(v)
+            if what == "decide":
+                if b.get("action") not in ("continue", "leave"):
+                    raise ValueError("action must be continue or leave")
+                return th.decide(b.get("id"), b["action"], bool(b.get("remember")))
+            if what == "block":
+                return {"ok": th.block(v)}
+            if what == "unblock":
+                return {"ok": th.unblock(v)}
+            if what == "trust":
+                return {"value": th.trust(v)}
+            if what == "untrust":
+                th.untrust(v)
+                return {"ok": True}
+            if what == "custom":
+                return {"value": th.add_custom(v, b.get("note", ""))}
+            if what == "custom_remove":
+                th.remove_custom(v)
+                return {"ok": True}
+            raise KeyError("unknown watchlist action")
 
         def _lockdown_post(self, what, b, ld):
             if what == "mode":
