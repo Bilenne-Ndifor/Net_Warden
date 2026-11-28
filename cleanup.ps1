@@ -3,6 +3,7 @@
 #  - switches block-all mode off and restores Windows Firewall's normal outbound policy
 #  - turns blocked-connection auditing back off if NetWarden turned it on
 #  - removes every NetWarden firewall rule and QoS speed limit
+#  - ends installation mode and removes its blocks for good (they don't come back at the next start)
 param([switch]$Quiet, [switch]$NoStop)
 
 $root = $PSScriptRoot
@@ -35,6 +36,38 @@ if ($j) {
     $j.mode = "off"; $j.saved_profiles = $null; $j.audit_by_us = $false
     if ($j.PSObject.Properties.Name -contains "policy_set_by_us") { $j.policy_set_by_us = $false }
     $j | ConvertTo-Json -Depth 10 | Set-Content -Path $perm -Encoding UTF8
+}
+
+# installation mode: end the session, put process auditing back, and drop its blocks from the saved rules
+# (otherwise they would come back at the next start)
+$sess = Join-Path $root "data\installmode\session.json"
+if (Test-Path $sess) {
+    try {
+        $s = Get-Content $sess -Raw | ConvertFrom-Json
+        if ($s.active) {
+            $prev = $s.audit_prev
+            if (-not ($prev -and $prev.success)) {
+                & auditpol /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}" /success:disable | Out-Null
+            }
+            if ($prev -and $null -eq $prev.cmdline) {
+                & reg delete "HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\System\Audit" /v ProcessCreationIncludeCmdLine_Enabled /f 2>$null | Out-Null
+            }
+            $s.active = $false; $s.audit_prev = $null; $s.temp_rules = @()
+        }
+        foreach ($p in @($s.programs.PSObject.Properties)) { $p.Value.blocked = $false; $p.Value.rule = $null }
+        $s | ConvertTo-Json -Depth 20 -Compress | Set-Content -Path $sess -Encoding UTF8
+    } catch { }
+}
+$rulesFile = Join-Path $root "data\rules.json"
+if (Test-Path $rulesFile) {
+    try {
+        $r = Get-Content $rulesFile -Raw | ConvertFrom-Json
+        $keep = @($r.rules | Where-Object { -not $_.install_temp -and -not $_.install_block })
+        if ($keep.Count -ne @($r.rules).Count) {
+            $r.rules = $keep
+            $r | ConvertTo-Json -Depth 20 | Set-Content -Path $rulesFile -Encoding UTF8
+        }
+    } catch { }
 }
 
 Get-NetFirewallRule -DisplayName "NetWarden_*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue

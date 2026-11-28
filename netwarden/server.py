@@ -137,6 +137,27 @@ def make_server(engine, port: int, token: str, on_quit, on_open=None):
                     return self._json(engine.updater.check())
                 if p == "/api/update/install":
                     return self._json(engine.updater.install_async())
+                if p.startswith("/api/install/"):
+                    im = engine.installmode
+                    what = p[len("/api/install/"):]
+                    if what == "start":
+                        return self._json(im.start(b.get("block_installer"), b.get("block_scripts", True),
+                                                   b.get("scan", True), b.get("installer")))
+                    if what == "finish":
+                        return self._json(im.finish())
+                    if what == "allow":
+                        return self._json(im.allow(b.get("path")))
+                    if what == "block":
+                        return self._json(im.block(b.get("path")))
+                    if what == "allow_all":
+                        return self._json(im.allow_all())
+                    if what == "revert":
+                        return self._json(im.revert(b.get("id")))
+                    if what == "processes":
+                        return self._json(im.recent_processes())
+                    if what == "mark_installer":
+                        return self._json(im.mark_installer(b.get("pid")))
+                    return self._json({"error": "not found"}, 404)
                 if p == "/api/activity/ignore":
                     engine.watchdog.ignore(b.get("value"))
                     return self._json({"ok": True})

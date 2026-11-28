@@ -40,6 +40,43 @@ NetWarden checks the sites your apps open against public lists of known **malwar
 - **Your own entries:** **Pro → Watchlist** lets you check any link, add sites, links, IPs or ranges to **My watchlist**, and **Trust** sites so they're never flagged.
 - **No false alarms on big platforms:** Google, GitHub, Dropbox, Discord and similar sites are never flagged as a whole, even though malware is often hosted on them.
 
+## Installation mode: installing software from an unknown source
+
+Turn on **installation mode** before you run an installer you don't fully trust. You can start it from the Beginner card, **Pro → Install mode** or the tray menu. Run the installer, then click **Installation finished**. While it's on, NetWarden:
+
+- **Blocks new programs from the internet until you allow them.** This covers:
+  - programs in the app's new folder;
+  - programs the installer runs;
+  - "sub-software" it sets to start automatically (services, scheduled tasks, startup entries);
+  - programs dropped into Windows folders.
+
+  Blocks stay after you finish. Allow each app, or all of them, once you trust it. The installer itself, and the helpers it unpacks to Temp, can still download unless you also choose to block the installer.
+- **Watches every drive for file changes.** Changes outside the app's own folder are listed by folder. The Windows/System32 folders, other programs' folders, startup folders and your personal folders are highlighted.
+- **Compares the system with a snapshot taken at the start:**
+  - startup entries, scheduled tasks, services and drivers;
+  - Microsoft Defender exclusions and real-time protection;
+  - root certificates, the hosts file and proxy settings;
+  - User Account Control and firewall rules;
+  - program hijacks (Image File Execution Options), Winlogon, and WMI persistence.
+
+  Most changes have an **Undo** button: remove the entry, disable the task or service, restore the setting, or remove the certificate.
+- **Protects against hidden code:**
+  - script tools (PowerShell, mshta, wscript/cscript, certutil, bitsadmin, regsvr32, rundll32…) get no internet during the session;
+  - every program started is logged with its command line, and suspicious commands are flagged, such as encoded or hidden PowerShell, download-and-run, adding antivirus exclusions, deleting backups, creating admin accounts or clearing logs;
+  - each new program is checked for a valid digital signature and scanned with Microsoft Defender;
+  - packed/encrypted contents, Windows system names used outside the Windows folder, hidden files and double extensions (`invoice.pdf.exe`) are flagged.
+
+**Fail-safes**, so installation mode can never cut you off for good:
+- **Time limit:** the session finishes by itself after 4 hours (setting `install_max_hours`).
+- **Temporary blocks expire on their own:** the script-tool blocks carry an end time, and a Windows scheduled task removes them even if NetWarden crashes or is closed.
+- **Crash-loop guard:** if NetWarden stops unexpectedly more than three times while installation mode is on, the session ends instead of resuming, and its temporary blocks and auditing are undone. Leftovers from an old session are cleaned up at every start.
+- **Errors end it safely:** if installation mode keeps hitting errors, it ends itself rather than run half-working.
+- **NetWarden and critical Windows programs** are never blocked.
+- **The site gate:** if its packet handle fails, it closes itself so lookups and connections flow normally. Warnings keep working.
+- **Emergency undo:** `cleanup.bat` (also *NetWarden emergency reset* in the Start menu) now also ends installation mode, restores process auditing and deletes its blocks permanently.
+
+The session survives a restart if the installer asks for one. Process tracking uses Windows' process-creation auditing, which NetWarden turns on for the session and restores afterwards. Other programs running at the same time can also appear among the file changes.
+
 ## Unusual activity: large transfers, remote access, heavy CPU / disk
 
 NetWarden flags activity in **Pro → Alerts**, with a pop-up and, for the last day, a card in Beginner mode:
@@ -158,6 +195,8 @@ netwarden/
   monitor.py    per-app / connection / endpoint statistics
   winapi.py     Windows Firewall, QoS, WinDivert, event-5157 watcher, TCP reset
   threats.py    watchlist: malware / scam / ad lists, matching, warnings, blocking
+  installmode.py installation mode: new-program blocking, file / system change tracking, hidden-code checks
+  gate.py       holds dangerous sites until you choose (WinDivert); watchdog.py: unusual activity
   updater.py    update check + one-click install from GitHub
   icons.py      program icons for the window and pop-ups
   rules.py, dnsparse.py, server.py, sim.py, util.py

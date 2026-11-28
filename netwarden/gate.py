@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 
 from .dnsparse import parse_dns_response
 
@@ -33,15 +34,33 @@ class SiteGate(threading.Thread):
         self.w.open()
         self.running = True
         self.error = None
+        self.failed = False
 
     def run(self):
+        # Fail-safe: while this handle is open, every DNS answer and new connection waits for us. If this
+        # loop ever ends unexpectedly, the handle is closed so traffic flows straight through again.
+        errors = 0
+        try:
+            self._run(errors)
+        finally:
+            if self.running:
+                self.failed = True
+                log.error("Site gate stopped unexpectedly (%s); closing it so the internet keeps working.", self.error)
+            self.stop()
+
+    def _run(self, errors):
         while self.running:
             try:
                 p = self.w.recv()
+                errors = 0
             except Exception as e:  # noqa: BLE001
                 if not self.running:
                     break
                 self.error = str(e)
+                errors += 1
+                if errors > 50:      # the handle is broken: give up (finally closes it)
+                    return
+                time.sleep(0.05)
                 continue
             verdict = "pass"
             try:

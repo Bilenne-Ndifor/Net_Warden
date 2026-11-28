@@ -605,6 +605,13 @@ function renderHeader() {
       <button class="btn sm danger" data-act="holdDecide" data-id="${esc(h.id)}" data-a="continue">Continue anyway</button>
       <button class="btn sm ghost" data-act="holdDecide" data-id="${esc(h.id)}" data-a="continue" data-r="1">Always trust this site</button></span></div>`;
   }
+  const im = d.install || {};
+  if (im.active) {
+    const c = im.counts || {};
+    n += `<div class="notice hold"><b>🛡 Installation mode is on</b> (since ${clock(im.started)}). ${im.installer ? `Watching <b>${esc(im.installer.exe.split("\\").pop())}</b>. ` : "Run the installer now. "}
+      ${c.blocked || 0} new program${c.blocked === 1 ? "" : "s"} blocked from the internet${c.high ? `, <b>${c.high} serious change${c.high > 1 ? "s" : ""}</b> to review` : ""}.
+      <span class="hold-acts"><button class="btn sm" data-act="imOpen">Details</button><button class="btn sm primary" data-act="imFinish">Installation finished</button></span></div>`;
+  }
   const up = d.update || {};
   if (up.busy && up.busy !== "checking") S.updating = true;
   if (S.failures > 2) n += S.updating ? `<div class="notice info">NetWarden is updating. It restarts by itself and opens a new window, so you can close this one.</div>`
@@ -627,6 +634,7 @@ function beginnerShell() {
     <div id="b-banner"></div>
     <div id="b-requests"></div>
     <div id="b-threats"></div>
+    <div id="b-install"></div>
     <div id="b-activity"></div>
     <section class="card"><h2>Protection</h2><p class="sub">Choose how strict NetWarden is. You can change this any time, also from the tray icon near the clock.</p><div id="b-modes"></div></section>
     <section class="card hidden" id="b-allowed-card"><h2>Allowed apps</h2><div style="display:flex;align-items:center;gap:10px;margin-bottom:12px"><p class="sub" style="flex:1;margin:0">These apps can connect while block-all is on.</p><button class="btn primary" data-act="addAllowed">Choose apps…</button></div><div id="b-allowed"></div></section>
@@ -660,6 +668,11 @@ function beginnerUpdate() {
     <p class="sub">These sites are on public lists of malware and scam sites. Don't enter passwords or download anything from them.</p><div class="applist">${recent.map((h) => `<div class="approw req">
       ${avatar({ name: h.app || h.what, friendly: h.app || h.what, exe: h.exe })}<div style="min-width:0"><div class="name">${esc(h.what)}</div><div class="what">${esc(h.app || (h.kind === "clipboard" ? "Copied link" : "Looked up by this PC"))} · ${esc(h.category_name)}${h.category === "custom" ? "" : " · " + esc(h.source)}</div></div>
       <div></div><div></div><div class="acts">${h.blocked || (tw.blocked || []).includes(h.entry) ? '<span class="state active">blocked</span>' : `<button class="btn danger" data-act="wBlock" data-v="${esc(h.entry)}">Block</button>`}<button class="btn" data-act="wTrustV" data-v="${esc(h.entry)}">Trust</button></div></div>`).join("")}</div></section>` : "");
+  const bi = d.install || {};
+  setHTML($("#b-install"), bi.active ? "" : `<section class="card"><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+      <div style="flex:1;min-width:240px"><h2 style="margin:0">Installing software from an unknown source?</h2>
+      <p class="sub" style="margin:4px 0 0">Turn on <b>installation mode</b> first. New programs get no internet until you allow them, and you see every change the installer makes.${bi.finished && Date.now() / 1000 - bi.finished < 86400 ? ` Last session: ${bi.counts?.blocked || 0} program(s) still blocked, ${bi.counts?.high || 0} serious change(s). <a href="#" data-act="imOpen">Review</a>` : ""}</p></div>
+      <button class="btn primary" data-act="imStart" ${bi.available === false ? "disabled title='Needs NetWarden running as Administrator'" : ""}>Start installation mode</button></div></section>`);
   const af = (d.activity?.flags || []).filter((f) => Date.now() / 1000 - f.t < 86400 && f.severity !== "info").slice(0, 3);
   setHTML($("#b-activity"), af.length ? `<section class="card"><h2>Unusual activity today</h2><div class="applist">${af.map((f) => `<div class="rulerow">
       <div class="icon ${f.remote ? "block" : "throttle"}">${f.remote ? "⚠" : "↯"}</div><div class="t"><b>${esc(f.title)}</b><div>${esc(f.detail)}</div></div></div>`).join("")}</div></section>` : "");
@@ -738,7 +751,7 @@ function beginnerUpdate() {
 }
 
 // ------------------------------------------------------------------ PRO
-const TABS = [["overview", "Overview"], ["perms", "Permissions"], ["apps", "Apps"], ["conns", "Connections"], ["eps", "Endpoints"], ["rules", "Rules"], ["dns", "DNS"], ["sites", "Checked sites"], ["watch", "Watchlist"], ["alerts", "Alerts"], ["log", "Activity"], ["settings", "Settings"]];
+const TABS = [["overview", "Overview"], ["perms", "Permissions"], ["apps", "Apps"], ["conns", "Connections"], ["eps", "Endpoints"], ["rules", "Rules"], ["dns", "DNS"], ["sites", "Checked sites"], ["install", "Install mode"], ["watch", "Watchlist"], ["alerts", "Alerts"], ["log", "Activity"], ["settings", "Settings"]];
 function proShell() {
   const tb = {
     overview: `<div class="toolbar"><button class="btn pause" data-act="pauseMenu">⏸ Pause internet…</button><button class="btn primary" data-act="newRule">+ New rule</button><div class="spacer"></div><span class="faint" id="p-uptime"></span></div>`,
@@ -760,7 +773,8 @@ function proShell() {
     alerts: `<div class="toolbar"><span class="faint">Flag apps that, within 10 minutes, upload more than</span><input class="input num" id="a-up" type="number" min="1" style="width:80px" value="${S.data?.settings?.watch_upload_mb ?? 200}"><span class="faint">MB or download more than</span><input class="input num" id="a-down" type="number" min="1" style="width:90px" value="${S.data?.settings?.watch_download_mb ?? 2000}"><span class="faint">MB; programs using more than</span><input class="input num" id="a-cpu" type="number" min="5" max="100" style="width:70px" value="${S.data?.settings?.watch_cpu_pct ?? 50}"><span class="faint">% CPU.</span><button class="btn" data-act="alertSave">Save</button></div>`,
     settings: "",
     perms: "",
-  }[S.tab];
+    install: "",
+  }[S.tab] ?? "";
   return `<nav class="tabs" id="p-tabs"></nav>${tb}<div id="p-body"></div>`;
 }
 function bindProInputs() {
@@ -787,10 +801,10 @@ function stateBadge(st) { return `<span class="state ${esc(st.state)}" title="${
 
 function proUpdate() {
   const d = S.data;
-  const counts = { sites: (d.checked || []).length || undefined, alerts: d.activity?.today || undefined, watch: d.threats?.today || undefined, perms: (d.lockdown?.pending || []).length || undefined, apps: d.apps.length, conns: (d.connections || []).length, eps: (d.endpoints || []).length, rules: d.rules.length, dns: (d.dns || []).length };
+  const counts = { install: d.install?.active ? (d.install.counts?.blocked || "on") : undefined, sites: (d.checked || []).length || undefined, alerts: d.activity?.today || undefined, watch: d.threats?.today || undefined, perms: (d.lockdown?.pending || []).length || undefined, apps: d.apps.length, conns: (d.connections || []).length, eps: (d.endpoints || []).length, rules: d.rules.length, dns: (d.dns || []).length };
   setHTML($("#p-tabs"), TABS.map(([k, l]) => `<button data-act="tab" data-tab="${k}" class="${S.tab === k ? "on" : ""}">${l}${counts[k] !== undefined ? `<span class="n">${counts[k]}</span>` : ""}</button>`).join(""));
   const body = $("#p-body");
-  const fn = { perms: proPerms, overview: proOverview, apps: proApps, conns: proConns, eps: proEps, rules: proRules, dns: proDns, sites: proSites, watch: proWatch, alerts: proAlerts, log: proLog, settings: proSettings }[S.tab];
+  const fn = { perms: proPerms, overview: proOverview, apps: proApps, conns: proConns, eps: proEps, rules: proRules, dns: proDns, sites: proSites, install: proInstall, watch: proWatch, alerts: proAlerts, log: proLog, settings: proSettings }[S.tab];
   fn(body, d);
 }
 
@@ -1041,6 +1055,84 @@ function proSites(body, d) {
       <td class="acts">${blocked.includes(r.entry || r.site) ? '<span class="state active">blocked</span>' : `<button class="btn sm danger" data-act="wBlock" data-v="${esc(r.entry || r.site)}">Block site</button>`}</td></tr>`).join("")
       || `<tr><td colspan="7" class="empty">${d.threats?.enabled ? "No connections checked yet." : "Turn on the watchlist (Watchlist tab) to check sites."}</td></tr>`}</tbody></table></div>`);
 }
+
+// ------------------------------------------------------------------ installation mode
+const SEV_CHIP = { high: "blocked", medium: "limited", info: "idle" };
+const SEV_NAME = { high: "Serious", medium: "Check", info: "Info" };
+const base = (p) => String(p || "").split("\\").pop();
+function proInstall(body, d) {
+  const im = d.install || {};
+  const c = im.counts || {};
+  const intro = `<div class="card"><h2>Installation mode</h2>
+    <p class="sub">Use it when you install software from an unknown source. Turn it on, run the installer, and click <b>Installation finished</b> when it's done. Meanwhile NetWarden:</p>
+    <ul class="sub" style="margin:4px 0 10px 18px;padding:0;line-height:1.6">
+      <li><b>blocks every new program from the internet</b> until you allow it: the app itself, anything the installer runs, and any "helper" it sets to start automatically;</li>
+      <li>reports changes the installer makes <b>outside the app's own folder</b> (Windows, other programs, your files);</li>
+      <li>compares startup entries, services, drivers, scheduled tasks, antivirus settings, certificates, proxy, hosts file and firewall with how they were before, so most changes can be <b>undone</b>;</li>
+      <li>protects against <b>hidden code</b>: script tools (PowerShell, mshta, certutil…) get no internet, suspicious commands are flagged, new programs are signature-checked and scanned with Microsoft Defender.</li></ul>
+    ${im.active ? "" : `<div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+      <label class="faint" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="im-scripts" checked> Block script tools from the internet (recommended)</label>
+      <label class="faint" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="im-scan" checked> Scan new programs with Defender</label>
+      <label class="faint" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="im-inst"> Also block the installer itself (offline installers only)</label></div>
+      <button class="btn primary lg" data-act="imStart" ${im.available === false ? "disabled" : ""}>Start installation mode</button>
+      ${im.available === false ? '<span class="faint" style="margin-left:10px">Needs NetWarden running live as Administrator.</span>' : ""}`}
+    ${!im.active && im.ended_by ? `<div class="notice" style="margin:0 0 10px">The last session ended automatically: ${esc(im.ended_by)}. Temporary blocks were removed; new programs stay blocked until you allow them below.</div>` : ""}
+    ${im.active ? `<div class="kv" style="margin-top:6px"><div>Started</div><div>${when(im.started)}</div>
+      <div>Ends by itself</div><div>${im.ends_at ? when(im.ends_at) : "—"} <span class="faint">(fail-safe: temporary blocks are removed even if NetWarden stops)</span></div>
+      <div>Installer</div><div>${im.installer ? `<b>${esc(base(im.installer.exe))}</b> <span class="faint num">${esc(im.installer.exe)}</span>` : 'Not seen yet <button class="btn sm" data-act="imPick">Choose it…</button>'}</div>
+      <div>App folder</div><div class="num">${(im.roots || []).map(esc).join("<br>") || '<span class="faint">not created yet</span>'}</div></div>
+      <div style="margin-top:12px;display:flex;gap:8px"><button class="btn primary" data-act="imFinish">Installation finished</button>${im.installer ? '<button class="btn" data-act="imPick">Wrong installer?</button>' : ""}</div>` : ""}
+    ${im.error ? `<p class="faint" style="font-size:12px">${esc(im.error)}</p>` : ""}${im.watch_overflows ? `<p class="faint" style="font-size:12px">Some file changes happened too fast to record (${im.watch_overflows}×).</p>` : ""}</div>`;
+  if (!im.started) return setHTML(body, intro);
+  const progs = (im.programs || []).map((r) => `<tr><td>${avatar({ name: r.name, friendly: r.name, exe: r.path }, "mini-av")}<b>${esc(r.name)}</b><div class="path num" title="${esc(r.path)}">${esc(r.path)}</div></td>
+      <td class="wrap faint">${esc((r.why || []).join("; "))}</td>
+      <td class="wrap">${r.checks?.signature ? (r.checks.signature === "Valid" ? `<span class="chip okc">Signed</span> <span class="faint">${esc(r.checks.publisher || "")}</span>` : `<span class="chip limited">${esc(r.checks.signature === "NotSigned" ? "Not signed" : r.checks.signature)}</span>`) : '<span class="faint">checking…</span>'}
+        ${r.checks?.defender ? `<div class="faint">Defender: ${r.checks.defender === "threat" ? '<b style="color:var(--bad)">threat found</b>' : esc(r.checks.defender)}</div>` : ""}
+        ${(r.flags || []).map((f) => `<div style="color:var(--bad);font-size:12px">⚠ ${esc(f)}</div>`).join("")}</td>
+      <td class="acts">${r.blocked ? `<span class="state active">no internet</span> <button class="btn sm" data-act="imAllow" data-p="${esc(r.path)}">Allow</button>`
+        : `<span class="faint">${r.allowed ? "allowed by you" : "internet allowed"}</span> <button class="btn sm danger" data-act="imBlock" data-p="${esc(r.path)}">Block</button>`}</td></tr>`).join("");
+  const finds = (im.findings || []).filter((f) => f.cat !== "program").map((f) => `<tr><td><span class="chip ${SEV_CHIP[f.severity]}">${SEV_NAME[f.severity]}</span></td>
+      <td class="wrap"><b>${esc(f.title)}</b><div class="faint">${esc(f.detail)}</div></td><td class="num faint">${clock(f.t)}</td>
+      <td class="acts">${f.reverted ? '<span class="state">undone</span>' : f.revert ? `<button class="btn sm danger" data-act="imRevert" data-id="${esc(f.id)}" data-what="${esc(f.revert)}">${esc(f.revert)}</button>` : ""}</td></tr>`).join("");
+  const outside = (im.outside || []).map((g) => `<tr><td><span class="chip ${SEV_CHIP[g.severity]}">${esc(g.where)}</span></td>
+      <td class="wrap num"><b>${esc(g.folder)}</b><div class="faint">${esc(g.samples.join(", "))}${g.count > g.samples.length ? " …" : ""}</div></td>
+      <td class="r num">${g.count}${g.deleted ? ` <span class="faint">(${g.deleted} deleted)</span>` : ""}</td></tr>`).join("");
+  const procs = (im.processes || []).map((x) => `<tr><td class="num faint">${clock(x.t, true)}</td><td><b>${esc(base(x.exe))}</b><div class="path num">${esc(x.exe)}</div></td>
+      <td class="wrap num" style="font-size:11.5px">${esc(x.cmd || "")}${x.why ? `<div style="color:var(--bad)">⚠ ${esc(x.why)}</div>` : ""}</td><td class="faint">${x.family ? "from installer" : "other"}</td></tr>`).join("");
+  setHTML(body, `${intro}
+    <div class="card"><h2>New programs <span class="faint" style="font-weight:400;font-size:12px">${c.programs || 0} found · ${c.blocked || 0} blocked from the internet</span></h2>
+      <p class="sub">Blocked programs stay blocked after you finish, until you allow them. Allow the app once you trust it.</p>
+      ${c.blocked ? '<button class="btn" data-act="imAllowAll" style="margin-bottom:8px">Allow all</button>' : ""}
+      <div class="tablewrap"><table class="t"><thead><tr><th>Program</th><th>Why it's here</th><th>Checks</th><th></th></tr></thead>
+      <tbody>${progs || '<tr><td colspan="4" class="empty">No new programs yet.</td></tr>'}</tbody></table></div></div>
+    <div class="card"><h2>System changes <span class="faint" style="font-weight:400;font-size:12px">${im.snapshot_ok ? "compared with the snapshot taken at the start" : "snapshot unavailable"}</span></h2>
+      <div class="tablewrap"><table class="t"><thead><tr><th></th><th>Change</th><th>When</th><th></th></tr></thead>
+      <tbody>${finds || '<tr><td colspan="4" class="empty">No changes to startup, services, security settings or certificates.</td></tr>'}</tbody></table></div></div>
+    <div class="pro-grid"><div class="card"><h2>Changes outside the app's folder</h2>
+      <p class="sub">Files created, changed or deleted while the installer ran, outside its own folder${(im.roots || []).length ? "" : " (no app folder detected yet)"}. Other programs running at the same time can show up here too.</p>
+      <div class="tablewrap"><table class="t"><thead><tr><th>Where</th><th>Folder</th><th class="r">Files</th></tr></thead>
+      <tbody>${outside || '<tr><td colspan="3" class="empty">None.</td></tr>'}</tbody></table></div></div>
+    <div class="card"><h2>Programs the installer ran</h2><p class="sub">With their command lines; suspicious commands from any program are listed too.</p>
+      <div class="tablewrap"><table class="t"><thead><tr><th>Time</th><th>Program</th><th>Command</th><th></th></tr></thead>
+      <tbody>${procs || '<tr><td colspan="4" class="empty">None yet.</td></tr>'}</tbody></table></div></div></div>`);
+}
+H.imStart = () => act(api("POST", "/api/install/start", {
+  block_scripts: $("#im-scripts") ? $("#im-scripts").checked : true, scan: $("#im-scan") ? $("#im-scan").checked : true,
+  block_installer: $("#im-inst") ? $("#im-inst").checked : false,
+}), "Installation mode is on: run the installer now");
+H.imFinish = () => act(api("POST", "/api/install/finish"), "Installation mode finished: review the report").then(() => H.imOpen());
+H.imOpen = () => { S.mode = "pro"; S.tab = "install"; render(true); };
+H.imAllow = (d) => act(api("POST", "/api/install/allow", { path: d.p }), `${base(d.p)} may use the internet`);
+H.imBlock = (d) => act(api("POST", "/api/install/block", { path: d.p }), `${base(d.p)} is blocked from the internet`);
+H.imAllowAll = () => act(api("POST", "/api/install/allow_all"), "All new programs may use the internet");
+H.imRevert = (d) => { if (confirm(`${d.what}? This undoes the change the installer made. The app may stop working if it needed it.`)) act(api("POST", "/api/install/revert", { id: d.id }), "Undone"); };
+H.imPick = async () => {
+  const list = await api("POST", "/api/install/processes").catch(() => []);
+  modal(`<header><h2>Which program is the installer?</h2></header><div class="body"><p class="muted">Programs started since installation mode began:</p>
+    <div class="applist">${list.map((x) => `<div class="rulerow"><div class="t"><b>${esc(x.name)}</b><div class="num">${esc(x.exe)}</div></div><button class="btn sm primary" data-act="imMark" data-pid="${x.pid}">This one</button></div>`).join("") || '<div class="empty">No programs started yet. Start the installer first.</div>'}</div></div>
+    <footer><button class="btn" data-act="close">Close</button></footer>`);
+};
+H.imMark = (d) => { closeModal(); act(api("POST", "/api/install/mark_installer", { pid: +d.pid }), "Watching that installer"); };
 
 // ------------------------------------------------------------------ unusual activity (transfers, remote access, CPU/disk)
 const ALERT_KIND = { transfer: "Data transfer", remote: "Remote access", cpu: "CPU", disk: "Disk" };

@@ -42,6 +42,7 @@ DEFAULT_SETTINGS = {
     "watch_upload_mb": 200,         # flag an app that uploads more than this in 10 minutes
     "watch_download_mb": 2000,      # ... or downloads more than this
     "watch_cpu_pct": 50,            # ... or keeps the CPU this busy (half for remotely started programs)
+    "install_max_hours": 4,         # installation mode ends by itself after this long (fail-safe)
 }
 THEMES = ("classic", "classic-dark", "modern")
 MAX_IPS_PER_RULE = 100
@@ -148,6 +149,8 @@ class Engine:
         self.threats = Threats(self, data)
         from .watchdog import Watchdog
         self.watchdog = Watchdog(self, data)
+        from .installmode import InstallMode
+        self.installmode = InstallMode(self, data)
         # drop timed rules that expired while we were closed
         t = time.time()
         before = len(self.rules_store.data["rules"])
@@ -189,6 +192,10 @@ class Engine:
         self.updater.start()
         self.threats.start()
         self.watchdog.start()
+        try:
+            self.installmode.resume()
+        except Exception:
+            logging.getLogger("netwarden").exception("installation mode resume failed")
         if not self.sim and not self.src.per_app_bytes():
             self.log("warn", "Per-app traffic counting is off: " + (self.src.sniffer_error or "sniffer unavailable"))
 
@@ -199,6 +206,7 @@ class Engine:
         self.updater.stop()
         self.threats.stop()
         self.watchdog.stop()
+        self.installmode.suspend()
         try:
             self.usage.save()
             self.rules_store.save()
@@ -761,6 +769,7 @@ class Engine:
             "update": self.updater.info(),
             "threats": self.threats.info(),
             "activity": self.watchdog.info(),
+            "install": self.installmode.info(full),
             "total": {k: round(v) for k, v in m.total.items()},
             "today": {"up": sysu["d"][0], "down": sysu["d"][1]},
             "month": {"up": sysu["m"][0], "down": sysu["m"][1]},

@@ -225,6 +225,7 @@ class Threats:
                 from .gate import SiteGate
                 self.gate = SiteGate(self.gate_decide)
                 self.gate.start()
+                threading.Thread(target=self._gate_health, daemon=True, name="gate-health").start()
             except Exception as e:  # noqa: BLE001
                 self.gate_error = f"Can't hold sites before they open (WinDivert: {e}); warnings still work."
                 log.warning(self.gate_error)
@@ -249,6 +250,19 @@ class Threats:
                     self.update()
             if self._stop.wait(3600):
                 return
+
+    def _gate_health(self):
+        """Fail-safe: if the site gate died, make sure it's closed and fall back to warnings."""
+        while not self._stop.wait(5):
+            g = self.gate
+            if g is not None and (g.failed or not g.is_alive()):
+                g.stop()
+                self.gate = None
+                self.gate_error = "The site gate stopped unexpectedly and was switched off; warnings still work."
+                for h in list(self.holds.values()):
+                    self.holds.pop(h["entry"], None)
+                    h["pending"] = False
+                self.engine.log("warn", self.gate_error)
 
     def _save(self):
         with self.lock:

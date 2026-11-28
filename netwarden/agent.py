@@ -701,6 +701,22 @@ class Agent:
                     log.warning("mode change failed: %s", ex)
             return f
 
+        def toggle_install(icon, item):
+            im = e.installmode
+            try:
+                if im.s.get("active"):
+                    im.finish()
+                    msg = "Installation mode finished. Open NetWarden > Install mode to review the report."
+                else:
+                    im.start()
+                    msg = "Installation mode is on. Run the installer now."
+                icon.notify(msg, "NetWarden")
+            except Exception as ex:  # noqa: BLE001
+                try:
+                    icon.notify(str(ex), "NetWarden: installation mode")
+                except Exception:
+                    pass
+
         def quit_(icon, item):
             self.calls.append(self._confirm_quit)
 
@@ -714,6 +730,9 @@ class Agent:
             pystray.MenuItem("Block all except allowed apps", set_mode("allowlist"),
                              checked=lambda item: ld.mode == "allowlist", radio=True),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Installation mode", toggle_install,
+                             checked=lambda item: bool(e.installmode.s.get("active")),
+                             enabled=lambda item: not e.sim and e.admin),
             pystray.MenuItem("Pause internet for 15 min", lambda icon, item: e.pause_all(15)),
             pystray.MenuItem("Resume internet", lambda icon, item: e.resume_all(),
                              enabled=lambda item: any(r.get("pause_all") for r in e.rules)),
