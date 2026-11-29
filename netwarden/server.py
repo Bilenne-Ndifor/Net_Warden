@@ -80,6 +80,22 @@ def make_server(engine, port: int, token: str, on_quit, on_open=None):
                 return self._json({"app": "NetWarden"})
             if u.path == "/api/icon":
                 return self._icon(parse_qs(u.query))
+            if u.path == "/api/install/report":   # a download link: token in the query, like /api/icon
+                q = parse_qs(u.query)
+                if q.get("t", [""])[0] != token:
+                    return self.send_error(401)
+                try:
+                    body, name, ctype = engine.installmode.report(q.get("fmt", ["html"])[0])
+                except KeyError as e:
+                    return self._json({"error": str(e).strip("'")}, 404)
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if u.path.startswith("/api/"):
                 if not self._auth():
                     return self._json({"error": "bad token"}, 401)
@@ -155,6 +171,10 @@ def make_server(engine, port: int, token: str, on_quit, on_open=None):
                         return self._json(im.revert(b.get("id")))
                     if what == "processes":
                         return self._json(im.recent_processes())
+                    if what == "add_root":
+                        return self._json(im.add_root(b.get("path") or ""))
+                    if what == "remove_root":
+                        return self._json(im.remove_root(b.get("path") or ""))
                     if what == "mark_installer":
                         return self._json(im.mark_installer(b.get("pid")))
                     return self._json({"error": "not found"}, 404)

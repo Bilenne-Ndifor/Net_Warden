@@ -66,6 +66,16 @@ Turn on **installation mode** before you run an installer you don't fully trust.
   - each new program is checked for a valid digital signature and scanned with Microsoft Defender;
   - packed/encrypted contents, Windows system names used outside the Windows folder, hidden files and double extensions (`invoice.pdf.exe`) are flagged.
 
+**Installation report.** When installation mode finishes, NetWarden prepares a document of everything that happened and was flagged. Download it from **Pro → Install mode → Download report**; it's available as a progress report during the session too. It contains:
+- an overall risk rating;
+- what was flagged for analysis;
+- every new program, with its signature, Defender result, warning signs and SHA-256 fingerprint, plus a VirusTotal lookup link (nothing is uploaded);
+- system changes, and whether they were undone;
+- file changes outside the app's folder;
+- every program the installer started, with its full command line.
+
+The HTML version is readable and printable (Print → Save as PDF for a PDF). **Data (JSON)** has the same data for analysis tools. A copy of both is also kept in `data\installmode\reports` (the last 20 sessions).
+
 **Fail-safes**, so installation mode can never cut you off for good:
 - **Time limit:** the session finishes by itself after 4 hours (setting `install_max_hours`).
 - **Temporary blocks expire on their own:** the script-tool blocks carry an end time, and a Windows scheduled task removes them even if NetWarden crashes or is closed.

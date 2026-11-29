@@ -671,7 +671,7 @@ function beginnerUpdate() {
   const bi = d.install || {};
   setHTML($("#b-install"), bi.active ? "" : `<section class="card"><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
       <div style="flex:1;min-width:240px"><h2 style="margin:0">Installing software from an unknown source?</h2>
-      <p class="sub" style="margin:4px 0 0">Turn on <b>installation mode</b> first. New programs get no internet until you allow them, and you see every change the installer makes.${bi.finished && Date.now() / 1000 - bi.finished < 86400 ? ` Last session: ${bi.counts?.blocked || 0} program(s) still blocked, ${bi.counts?.high || 0} serious change(s). <a href="#" data-act="imOpen">Review</a>` : ""}</p></div>
+      <p class="sub" style="margin:4px 0 0">Turn on <b>installation mode</b> first. New programs get no internet until you allow them, and you see every change the installer makes.${bi.finished && Date.now() / 1000 - bi.finished < 86400 ? ` Last session: ${bi.counts?.blocked || 0} program(s) still blocked, ${bi.counts?.high || 0} serious change(s). <a href="#" data-act="imOpen">Review</a> · <a href="${reportUrl("html")}" download>Download report</a>` : ""}</p></div>
       <button class="btn primary" data-act="imStart" ${bi.available === false ? "disabled title='Needs NetWarden running as Administrator'" : ""}>Start installation mode</button></div></section>`);
   const af = (d.activity?.flags || []).filter((f) => Date.now() / 1000 - f.t < 86400 && f.severity !== "info").slice(0, 3);
   setHTML($("#b-activity"), af.length ? `<section class="card"><h2>Unusual activity today</h2><div class="applist">${af.map((f) => `<div class="rulerow">
@@ -1080,8 +1080,12 @@ function proInstall(body, d) {
     ${im.active ? `<div class="kv" style="margin-top:6px"><div>Started</div><div>${when(im.started)}</div>
       <div>Ends by itself</div><div>${im.ends_at ? when(im.ends_at) : "—"} <span class="faint">(fail-safe: temporary blocks are removed even if NetWarden stops)</span></div>
       <div>Installer</div><div>${im.installer ? `<b>${esc(base(im.installer.exe))}</b> <span class="faint num">${esc(im.installer.exe)}</span>` : 'Not seen yet <button class="btn sm" data-act="imPick">Choose it…</button>'}</div>
-      <div>App folder</div><div class="num">${(im.roots || []).map(esc).join("<br>") || '<span class="faint">not created yet</span>'}</div></div>
+      <div>App folder</div><div>${(im.roots || []).map((r) => `<div><span class="num">${esc(r)}</span> <span class="faint">${esc((im.root_why || {})[r] || "")}</span> <button class="btn sm ghost" data-act="imDelRoot" data-p="${esc(r)}">not the app</button></div>`).join("") || '<span class="faint">not found yet: it appears when the installer creates it</span>'}
+        <button class="btn sm" data-act="imAddRoot" style="margin-top:4px">Set the app folder…</button></div></div>
       <div style="margin-top:12px;display:flex;gap:8px"><button class="btn primary" data-act="imFinish">Installation finished</button>${im.installer ? '<button class="btn" data-act="imPick">Wrong installer?</button>' : ""}</div>` : ""}
+    ${im.started ? `<div class="report-box"><b>${im.active ? "Progress report" : "Installation report"}</b> — everything that happened and was flagged, to keep or hand to someone for analysis.
+      <span class="hold-acts"><a class="btn sm primary" href="${reportUrl("html")}" download>Download report</a><a class="btn sm" href="${reportUrl("json")}" download>Data (JSON)</a></span>
+      ${im.report_file && !im.active ? `<div class="faint" style="font-size:12px">A copy was also saved to <span class="num">${esc(im.report_file)}</span></div>` : ""}</div>` : ""}
     ${im.error ? `<p class="faint" style="font-size:12px">${esc(im.error)}</p>` : ""}${im.watch_overflows ? `<p class="faint" style="font-size:12px">Some file changes happened too fast to record (${im.watch_overflows}×).</p>` : ""}</div>`;
   if (!im.started) return setHTML(body, intro);
   const progs = (im.programs || []).map((r) => `<tr><td>${avatar({ name: r.name, friendly: r.name, exe: r.path }, "mini-av")}<b>${esc(r.name)}</b><div class="path num" title="${esc(r.path)}">${esc(r.path)}</div></td>
@@ -1090,7 +1094,8 @@ function proInstall(body, d) {
         ${r.checks?.defender ? `<div class="faint">Defender: ${r.checks.defender === "threat" ? '<b style="color:var(--bad)">threat found</b>' : esc(r.checks.defender)}</div>` : ""}
         ${(r.flags || []).map((f) => `<div style="color:var(--bad);font-size:12px">⚠ ${esc(f)}</div>`).join("")}</td>
       <td class="acts">${r.blocked ? `<span class="state active">no internet</span> <button class="btn sm" data-act="imAllow" data-p="${esc(r.path)}">Allow</button>`
-        : `<span class="faint">${r.allowed ? "allowed by you" : "internet allowed"}</span> <button class="btn sm danger" data-act="imBlock" data-p="${esc(r.path)}">Block</button>`}</td></tr>`).join("");
+        : /\.(exe|scr|com)$/i.test(r.path) ? `<span class="faint">${r.allowed ? "allowed by you" : "internet allowed"}</span> <button class="btn sm danger" data-act="imBlock" data-p="${esc(r.path)}">Block</button>`
+        : '<span class="faint" title="DLLs and scripts run inside a program: block that program instead">part of a program</span>'}</td></tr>`).join("");
   const finds = (im.findings || []).filter((f) => f.cat !== "program").map((f) => `<tr><td><span class="chip ${SEV_CHIP[f.severity]}">${SEV_NAME[f.severity]}</span></td>
       <td class="wrap"><b>${esc(f.title)}</b><div class="faint">${esc(f.detail)}</div></td><td class="num faint">${clock(f.t)}</td>
       <td class="acts">${f.reverted ? '<span class="state">undone</span>' : f.revert ? `<button class="btn sm danger" data-act="imRevert" data-id="${esc(f.id)}" data-what="${esc(f.revert)}">${esc(f.revert)}</button>` : ""}</td></tr>`).join("");
@@ -1120,10 +1125,16 @@ H.imStart = () => act(api("POST", "/api/install/start", {
   block_scripts: $("#im-scripts") ? $("#im-scripts").checked : true, scan: $("#im-scan") ? $("#im-scan").checked : true,
   block_installer: $("#im-inst") ? $("#im-inst").checked : false,
 }), "Installation mode is on: run the installer now");
-H.imFinish = () => act(api("POST", "/api/install/finish"), "Installation mode finished: review the report").then(() => H.imOpen());
+const reportUrl = (fmt) => `/api/install/report?fmt=${fmt}&t=${encodeURIComponent(TOKEN)}`;
+H.imFinish = () => act(api("POST", "/api/install/finish"), "Installation mode finished: your report is ready to download").then(() => H.imOpen());
 H.imOpen = () => { S.mode = "pro"; S.tab = "install"; render(true); };
 H.imAllow = (d) => act(api("POST", "/api/install/allow", { path: d.p }), `${base(d.p)} may use the internet`);
 H.imBlock = (d) => act(api("POST", "/api/install/block", { path: d.p }), `${base(d.p)} is blocked from the internet`);
+H.imAddRoot = () => {
+  const p = prompt("Folder the app was installed to (for example D:\\Games\\MyGame):");
+  if (p && p.trim()) act(api("POST", "/api/install/add_root", { path: p.trim() }), "App folder set: its programs are treated as the app's");
+};
+H.imDelRoot = (d) => act(api("POST", "/api/install/remove_root", { path: d.p }), "Removed");
 H.imAllowAll = () => act(api("POST", "/api/install/allow_all"), "All new programs may use the internet");
 H.imRevert = (d) => { if (confirm(`${d.what}? This undoes the change the installer made. The app may stop working if it needed it.`)) act(api("POST", "/api/install/revert", { id: d.id }), "Undone"); };
 H.imPick = async () => {

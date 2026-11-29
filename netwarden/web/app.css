@@ -464,3 +464,8 @@ body.theme-classic.classic-dark {
 .notice.hold .hold-acts { display: inline-flex; gap: 6px; margin-left: 10px; flex-wrap: wrap; vertical-align: middle; }
 .theme-classic .notice.hold { background: #fff0f0; color: #000; border: 2px solid #a00000; }
 .theme-classic.classic-dark .notice.hold { background: #3a1416; color: var(--c-text); }
+
+/* installation report download box */
+.report-box { margin: 12px 0 4px; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel-2); }
+.report-box a.btn { text-decoration: none; }
+.theme-classic .report-box { background: var(--c-win); border: 0; box-shadow: var(--sunken); }

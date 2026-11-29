@@ -126,6 +126,29 @@ def exe_from_command(cmd: str) -> str | None:
     return p or None
 
 
+_DEVMAP = {"t": 0.0, "map": {}}
+
+
+def dos_path(p: str) -> str:
+    """'\\Device\\HarddiskVolume34\\games\\setup.exe' -> 'Z:\\games\\setup.exe' (event logs use device paths)."""
+    if not p or not p.lower().startswith("\\device\\"):
+        return p
+    if time.time() - _DEVMAP["t"] > 60:
+        try:
+            from .winapi import device_path_map
+            _DEVMAP["map"], _DEVMAP["t"] = device_path_map(), time.time()
+        except Exception:
+            pass
+    low = p.lower()
+    for dev, letter in _DEVMAP["map"].items():
+        if low.startswith(dev + "\\"):
+            return letter + p[len(dev):]
+    return p
+
+
+UNINSTALLER_RE = re.compile(r"^(unins\d*|uninst\w*|uninstall\w*)\.exe$", re.I)
+
+
 def entropy(path, limit=4 * 1024 * 1024):
     try:
         with open(path, "rb") as f:
@@ -247,7 +270,7 @@ class ProcessEvents:
                 if el.tag.endswith("Data") and el.get("Name"):
                     d[el.get("Name").lower()] = (el.text or "").strip()
             self.sink({"pid": int(d.get("newprocessid", "0"), 16), "ppid": int(d.get("processid", "0"), 16),
-                       "exe": d.get("newprocessname") or "", "parent_exe": d.get("parentprocessname") or "",
+                       "exe": dos_path(d.get("newprocessname") or ""), "parent_exe": dos_path(d.get("parentprocessname") or ""),
                        "cmd": d.get("commandline") or "", "t": time.time()})
         except Exception:
             pass
@@ -288,6 +311,7 @@ $o.ifeo = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Im
 $w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
 $o.winlogon = @([pscustomobject]@{ k = 'Shell'; v = "$($w.Shell)" }, [pscustomobject]@{ k = 'Userinit'; v = "$($w.Userinit)" })
 $o.wmi = @(Get-CimInstance -Namespace root\subscription -ClassName __EventConsumer | ForEach-Object { [pscustomobject]@{ k = "$($_.Name)"; v = "$($_.CimClass.CimClassName)" } })
+$o.uninstall = @(foreach ($p in 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*','HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*') { Get-ItemProperty $p | ForEach-Object { [pscustomobject]@{ k = $_.PSChildName; v = "$($_.InstallLocation)"; n = "$($_.DisplayName)"; u = "$($_.UninstallString)"; i = "$($_.DisplayIcon)" } } })
 $o | ConvertTo-Json -Depth 4 -Compress
 """
 
@@ -306,6 +330,7 @@ CAT_INFO = {   # category -> (title, severity)
     "ifeo": ("Program hijack (debugger) set", "high"),
     "winlogon": ("Windows sign-in program changed", "high"),
     "wmi": ("Hidden WMI startup added", "high"),
+    "uninstall": ("App registered in Windows", "info"),
 }
 REVERT_LABEL = {"run": "Remove entry", "startup": "Quarantine file", "task": "Disable task", "service": "Disable service",
                 "driver": "Disable driver", "defender": "Undo", "hosts": "Restore hosts file", "proxy": "Restore proxy",
@@ -436,6 +461,7 @@ class InstallMode:
         self.s["finished"] = time.time()
         self.s["ended_by"] = reason
         self._save()
+        self.save_report()
         self.engine.log("alert", f"Installation mode ended automatically ({reason}). Temporary blocks were removed; "
                                  f"new programs stay blocked until you allow them in Pro > Install mode.")
 
@@ -528,6 +554,7 @@ class InstallMode:
         self.s["active"] = False
         self.s["finished"] = time.time()
         self._save()
+        self.save_report()
         blocked = sum(1 for p in self.s["programs"].values() if p.get("blocked"))
         high = sum(1 for f in self.s["findings"] if f["severity"] == "high" and not f.get("reverted"))
         self.engine.log("info", f"Installation mode finished: {len(self.s['programs'])} new program(s), {blocked} still "
@@ -627,6 +654,82 @@ class InstallMode:
             return True
         return False
 
+    def _app_registered(self, key, v, old):
+        """A new entry in Windows' installed-apps list: its InstallLocation (or the uninstaller's folder) is
+        the app folder, wherever it is (Program Files, D:\\Games, ...)."""
+        if old:   # an existing app was updated: not this installation's folder
+            return
+        loc = (v.get("v") or "").strip().strip('"')
+        if not loc:
+            for cand in (v.get("u"), v.get("i")):
+                exe = exe_from_command(cand or "")
+                if exe and os.path.isabs(exe) and not os.path.basename(exe).lower() in ("msiexec.exe",):
+                    loc = os.path.dirname(exe)
+                    break
+        name = v.get("n") or key
+        if loc and os.path.isabs(loc):
+            self.add_root(loc, f"registered as \"{name}\" in Windows' installed apps")
+        self._finding("uninstall", f"App installed: {name}", f"Install location: {loc or 'unknown'}", "info",
+                      item={"cat": "uninstall", "key": key})
+
+    def add_root(self, folder, why="set by you"):
+        """Treat `folder` as the new app's folder: its files are the app's own (not 'outside' changes) and its
+        programs are blocked from the internet like the rest of the app."""
+        r = _low(folder.rstrip("\\/"))
+        if not r or len(r) <= 3 or r == self.sysroot or r in self.bases or self._under(r, [self.sysroot]):
+            raise ValueError("that folder can't be the app's folder (a drive, Windows or Program Files itself)")
+        with self.lock:
+            if self.install_root_of(r):
+                return self.info()
+            # a wider folder replaces narrower ones inside it
+            self.s["roots"] = [x for x in self.s["roots"] if not self._under(x, [r])] + [r]
+            self.s.setdefault("root_why", {})[r] = why
+            # changes already counted as "outside" belong to the app
+            for folder_ in [f for f in self.s["outside"] if f == r or self._under(f, [r])]:
+                self.s["outside"].pop(folder_, None)
+            for path, rec in list(self.s["programs"].items()):
+                if self._under(path, [r]):
+                    self._new_program(path, why="in the app's folder")
+            self._dirty = True
+        self.engine.log("info", f"Installation mode: app folder {r} ({why}).")
+        return self.info()
+
+    def remove_root(self, folder):
+        r = _low(folder)
+        with self.lock:
+            self.s["roots"] = [x for x in self.s["roots"] if x != r]
+            self._save()
+        return self.info()
+
+    def _track_new_dir(self, p):
+        """Remember folders created during the session (outside Temp); one that fills up with files or gets
+        programs is the app folder (installers can install anywhere, e.g. D:\\Games\\X)."""
+        if self._under(p, self.temp_dirs) or self._is_noise(p) or self.install_root_of(p):
+            return
+        with self.lock:
+            tops = self.s.setdefault("new_dirs", {})
+            if any(p == t or p.startswith(t + os.sep) for t in tops):
+                return
+            if len(tops) < 300 and os.path.isdir(p):
+                tops[p] = 0
+
+    def _count_new_dir(self, p, ext):
+        promote = None
+        with self.lock:
+            tops = self.s.get("new_dirs") or {}
+            for t in list(tops):
+                if p.startswith(t + os.sep):
+                    tops[t] += 1
+                    if (ext in PROG_EXT or ext == ".dll" or tops[t] >= 30) and self.s.get("installer"):
+                        tops.pop(t, None)
+                        promote = t
+                    break
+        if promote:
+            try:
+                self.add_root(promote, "new folder the installer filled with files")
+            except ValueError:
+                pass
+
     def _root_for_program(self, exe):
         """Program run by the installer from Program Files\\X (a reinstall into an existing folder): X is the app's folder."""
         for b in self.bases:
@@ -662,11 +765,20 @@ class InstallMode:
             return
         p = _low(path)
         if action in (1, 5):
-            self._maybe_root(p)
+            if not self._maybe_root(p):
+                self._track_new_dir(p)
         if self._is_noise(p):
             return
         ext = os.path.splitext(p)[1]
+        if action in (1, 5) and UNINSTALLER_RE.match(os.path.basename(p)) and not self._under(p, self.temp_dirs):
+            try:
+                self.add_root(os.path.dirname(p), f"the uninstaller {os.path.basename(p)} was created there")
+            except ValueError:
+                pass
         root = self.install_root_of(p)
+        if not root and action in (1, 3, 5):
+            self._count_new_dir(p, ext)
+            root = self.install_root_of(p)
         with self.lock:
             if ext in EXEC_EXT and action in (1, 3, 5):
                 self._new_program(p, why="created in the app's folder" if root else None)
@@ -754,11 +866,26 @@ class InstallMode:
     def _on_process(self, ev):
         if not self.s.get("active"):
             return
-        exe = _low(ev["exe"])
+        raw = ev["exe"]
+        if raw.lower().startswith("\\device\\"):
+            # drive letter unknown (e.g. a drive mounted just now): the command line usually has the real path
+            cand = exe_from_command(ev.get("cmd") or "")
+            if cand and os.path.basename(cand).lower() == os.path.basename(raw).lower() and ":" in cand:
+                raw = cand
+        exe = _low(raw)
         name = os.path.basename(exe)
         fam = self.s["family"]
+        if self._own(ev):
+            return
+        real_ppid = None
+        try:
+            import psutil
+            real_ppid = psutil.Process(ev["pid"]).ppid()   # the real parent survives UAC elevation
+        except Exception:
+            pass
         with self.lock:
-            in_family = str(ev["ppid"]) in fam
+            in_family = (str(ev["ppid"]) in fam or (real_ppid is not None and str(real_ppid) in fam)
+                         or self._installer_helper(exe))
             hint = self.s.get("installer_hint")
             looks_installer = (
                 (hint and exe == hint) or
@@ -783,13 +910,41 @@ class InstallMode:
                     self.s["processes"] = self.s["processes"][-500:]
             if why:
                 who = "The installer" if in_family else os.path.basename(_low(ev["parent_exe"])) or "A program"
-                self._finding("command", f"Suspicious command: {who} started {name}",
-                              f"It {why}. Command: {ev['cmd'][:300]}", "high", item={"exe": exe})
+                f = self._finding("command", f"Suspicious command: {who} started {name}", f"It {why}.", "high",
+                                  item={"exe": exe})
+                f["count"] = f.get("count", 0) + 1
+                f["command"] = ev["cmd"][:1000]
+                f["detail"] = f"It {why}. Command: {ev['cmd'][:300]}" + (f" (seen {f['count']}×)" if f["count"] > 1 else "")
             if in_family and not exe.startswith(self.sysroot + os.sep) and os.path.splitext(exe)[1] in PROG_EXT:
                 if not self._is_installer(exe):
                     self._root_for_program(exe)
                 self._new_program(exe, why="started by the installer", ran=True)
             self._dirty = True
+
+    def _own(self, ev):
+        """NetWarden's own helper commands (netsh, PowerShell) are not the installer's."""
+        import sys
+        me = os.getpid()
+        if ev["ppid"] == me or ev["pid"] == me:
+            return True
+        # NetWarden's private Python (C:\Program Files\NetWarden\.venv) runs nothing but NetWarden
+        own_dir = _low(os.path.dirname(sys.executable))
+        parent = _low(ev.get("parent_exe") or "")
+        return bool(parent) and parent.startswith(own_dir + os.sep) and os.path.basename(parent).startswith("python")
+
+    def _installer_helper(self, exe):
+        """Programs the installer unpacked and ran: a program in Temp written during the session, the
+        installer re-launching itself (e.g. elevated), or a program in the app's folder."""
+        if not self.s.get("installer"):
+            return False
+        if self._is_installer(exe) or self.install_root_of(exe):
+            return True
+        if self._under(exe, self.temp_dirs):
+            try:
+                return os.path.getctime(exe) >= self.s["started"] - 5
+            except OSError:
+                return False
+        return False
 
     def _installer_like(self, exe, cmd):
         name = os.path.basename(exe)
@@ -815,11 +970,11 @@ class InstallMode:
     def _finding(self, cat, title, detail, severity, item=None, revert=None):
         key = (cat, title, detail)
         for f in self.s["findings"]:
-            if (f["cat"], f["title"], f["detail"]) == key:
+            if (f["cat"], f["title"], f.get("_key", f["detail"])) == key:
                 return f
         f = {"id": f"f{len(self.s['findings'])}{int(time.time() * 1000) % 100000}", "t": time.time(), "cat": cat,
              "title": title, "detail": detail, "severity": severity, "item": item or {}, "revert": revert,
-             "reverted": False}
+             "reverted": False, "_key": detail}
         self.s["findings"].append(f)
         self._dirty = True
         if severity == "high":
@@ -908,8 +1063,9 @@ class InstallMode:
             if ext in (".exe", ".dll", ".sys", ".scr"):
                 e = entropy(p)
                 rec["checks"]["entropy"] = round(e, 2) if e is not None else None
-                if e and e > 7.3:
-                    flags.append("packed / encrypted contents (often used to hide code)")
+                if e and e > 7.3 and sig.get("status") != "Valid":
+                    # compressed data is common in games and installers, so it's a note, not an alarm
+                    flags.append("packed / compressed contents (can hide code; common in games and installers)")
             name = os.path.basename(p)
             if name in SYSTEM_NAMES and not p.startswith(self.sysroot + os.sep):
                 flags.append(f"uses a Windows system name ({name}) outside the Windows folder")
@@ -926,7 +1082,7 @@ class InstallMode:
                     flags.append("Microsoft Defender found a threat")
             rec["flags"] = list(dict.fromkeys(flags))
             rec["scanned"] = True
-            serious = [f for f in rec["flags"] if f.startswith(("Microsoft Defender", "uses a Windows", "double", "packed"))]
+            serious = [f for f in rec["flags"] if f.startswith(("Microsoft Defender", "uses a Windows", "double"))]
             if serious:
                 self._finding("program", f"Suspicious program: {rec['name']}", f"{p}: " + "; ".join(rec["flags"]),
                               "high", item={"path": p})
@@ -1001,6 +1157,9 @@ class InstallMode:
                 self._system_change(cat, k, v, old.get(k))
 
     def _system_change(self, cat, k, v, old):
+        if cat == "uninstall":
+            self._app_registered(k, v, old)
+            return
         title, sev = CAT_INFO.get(cat, (cat, "medium"))
         val = v.get("v", "")
         detail, item, persist_exe = "", {"cat": cat, "key": k, "value": val, "old": (old or {}).get("v")}, None
@@ -1078,6 +1237,8 @@ class InstallMode:
         return rec
 
     def block(self, path):
+        if os.path.splitext(_low(path))[1] not in PROG_EXT:
+            raise ValueError("only programs (.exe) can be blocked; a DLL or script runs inside another program")
         with self.lock:
             rec = self.s["programs"].get(_low(path))
             if not rec:
@@ -1187,6 +1348,39 @@ class InstallMode:
         self.engine.log("allow", f"Installation mode: undone: {f['title']} ({f['detail'][:120]})")
         return f
 
+    # ------------------------------------------------------------------ report document
+    def report(self, fmt="html"):
+        """-> (bytes, file name, content type) for the current / last session."""
+        from . import installreport as R
+        if not self.s.get("started"):
+            raise KeyError("installation mode hasn't been used yet")
+        with self.lock:
+            data = R.build(self)
+        stamp = time.strftime("%Y-%m-%d_%H%M", time.localtime(self.s["started"]))
+        inst = os.path.splitext(os.path.basename((self.s.get("installer") or {}).get("exe") or "install"))[0]
+        name = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"NetWarden-install-report_{inst}_{stamp}")
+        if fmt == "json":
+            return R.to_json(data), name + ".json", "application/json"
+        return R.to_html(data), name + ".html", "text/html; charset=utf-8"
+
+    def save_report(self):
+        """Keep a copy of the finished session's report in data/installmode/reports (last 20)."""
+        try:
+            d = self.dir / "reports"
+            d.mkdir(exist_ok=True)
+            for fmt in ("html", "json"):
+                body, name, _ = self.report(fmt)
+                (d / name).write_bytes(body)
+            self.s["report_file"] = str(d / name.replace(".json", ".html"))
+            self._save()
+            old = sorted(d.glob("*.html"), key=lambda p: p.stat().st_mtime)[:-20]
+            for p in old:
+                p.unlink(missing_ok=True)
+                p.with_suffix(".json").unlink(missing_ok=True)
+            self.engine.log("info", f"Installation report saved: {self.s['report_file']}")
+        except Exception:
+            log.exception("install mode: saving the report failed")
+
     # ------------------------------------------------------------------ UI
     def info(self, full=True):
         s = self.s
@@ -1202,13 +1396,14 @@ class InstallMode:
         progs = sorted(s.get("programs", {}).values(), key=lambda r: (not r.get("blocked"), -len(r.get("flags", [])), r["first"]))
         outside = sorted(s.get("outside", {}).values(),
                          key=lambda g: ({"high": 0, "medium": 1, "info": 2}[g["severity"]], -g["count"]))
-        fnd = sorted(s.get("findings", []), key=lambda f: ({"high": 0, "medium": 1, "info": 2}[f["severity"]], -f["t"]))
+        fnd = sorted(({k: v for k, v in f.items() if k != "_key"} for f in s.get("findings", [])),
+                     key=lambda f: ({"high": 0, "medium": 1, "info": 2}[f["severity"]], -f["t"]))
         return {
             "active": s.get("active", False), "available": not self.engine.sim and self.engine.admin,
             "started": s.get("started"), "finished": s.get("finished"), "options": s.get("options", {}),
             "installer": s.get("installer"), "roots": s.get("roots", []), "programs": progs[:300],
             "findings": fnd[:300], "outside": outside[:200], "processes": s.get("processes", [])[-150:][::-1],
-            "ended_by": s.get("ended_by"), "ends_at": (s.get("started", 0) + self.max_age()) if s.get("active") else None,
+            "report_file": s.get("report_file"), "root_why": s.get("root_why", {}), "ended_by": s.get("ended_by"), "ends_at": (s.get("started", 0) + self.max_age()) if s.get("active") else None,
             "snapshot_ok": s.get("snap_ok", False), "error": self.error,
             "watch_overflows": sum(w.overflows for w in self.watchers),
             "counts": {"programs": len(s.get("programs", {})),
