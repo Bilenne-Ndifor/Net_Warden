@@ -30,6 +30,8 @@ CATEGORIES = {
     "scam": "Scam / phishing",
     "ads": "Ads & trackers",
     "custom": "My watchlist",
+    "community": "Community verified",
+    "community_pending": "Community report (not verified)",
 }
 
 FEEDS = [
@@ -49,6 +51,34 @@ FEEDS = [
      "url": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"},
 ]
 FEED_HOSTS = sorted({urlsplit(f["url"]).hostname for f in FEEDS})
+
+# What each list is, for the "view list" window
+FEED_INFO = {
+    "urlhaus": {"by": "abuse.ch (Bern University of Applied Sciences), mirrored by the malware-filter project",
+                "home": "https://urlhaus.abuse.ch/",
+                "about": "Websites that were seen spreading malware (infected downloads, droppers, ransomware loaders). "
+                         "Reported by security researchers and checked by abuse.ch; entries leave the list once the site is cleaned up."},
+    "feodo": {"by": "abuse.ch", "home": "https://feodotracker.abuse.ch/",
+              "about": "Command-and-control servers of banking trojans and botnets (Dridex, Emotet, QakBot and others). "
+                       "A PC talking to one of these addresses is very likely infected."},
+    "et_compromised": {"by": "Proofpoint Emerging Threats", "home": "https://rules.emergingthreats.net/",
+                       "about": "IP addresses of machines that are known to be compromised and are attacking or scanning others."},
+    "phishing_army": {"by": "Phishing Army (community project)", "home": "https://phishing.army/",
+                      "about": "Phishing and scam domains collected from PhishTank, OpenPhish, CERT feeds and others: fake logins, "
+                               "fake shops and fake banks."},
+    "phishing_filter": {"by": "malware-filter project (from PhishTank, OpenPhish and PhishStats)",
+                        "home": "https://gitlab.com/malware-filter/phishing-filter",
+                        "about": "Domains of phishing pages that steal passwords or card details, updated several times a day."},
+    "openphish": {"by": "OpenPhish", "home": "https://openphish.com/",
+                  "about": "Exact phishing links (whole web addresses) found by OpenPhish's automated crawlers. Used when you "
+                           "check a link or copy one; whole sites are flagged only when the site itself is dedicated to phishing."},
+    "stevenblack": {"by": "Steven Black (open-source hosts project)", "home": "https://github.com/StevenBlack/hosts",
+                    "about": "Advertising, tracking and some malware domains merged from several well-known hosts files."},
+    "community": {"by": "NetWarden users", "home": "",
+                  "about": "Findings submitted by NetWarden users that the community verified with more than 100 net votes."},
+    "community_pending": {"by": "NetWarden users", "home": "",
+                          "about": "Findings submitted by NetWarden users that are still being voted on. Not verified: they only warn, never block."},
+}
 UPDATE_EVERY = 24 * 3600
 WARN_AGAIN_AFTER = 15 * 60
 BLOCK_RULE_NAME = "Watchlist blocks"
@@ -212,9 +242,13 @@ class Threats:
         return self._s("threat_watch")
 
     def warn_for(self, cat):
+        if cat == "community_pending":
+            return self._s("community_pending_warn", False)
         return cat != "ads" or self._s("threat_warn_ads", False)
 
     def block_for(self, cat):
+        if cat == "community_pending":
+            return False             # unverified reports only ever warn
         return self._s(f"threat_block_{cat}", False)
 
     # ------------------------------------------------------------------ lifecycle
@@ -244,7 +278,7 @@ class Threats:
         if self._stop.wait(40):
             return
         while True:
-            if self.enabled() and self._s("threat_auto_update"):
+            if self.enabled() and self._s("threat_auto_update") and not getattr(getattr(self.engine, "gaming", None), "active", False):
                 oldest = min([f.get("updated", 0) for f in self.meta["feeds"].values()] or [0])
                 if time.time() - oldest > UPDATE_EVERY or len(self.meta["feeds"]) < len(FEEDS):
                     self.update()
@@ -320,11 +354,33 @@ class Threats:
             st = self.meta["feeds"].setdefault(f["id"], {})
             st["count"] = len(d) + len(i) + (len(u) if f["kind"] == "urls" else 0)
         nets = []
+        hashes = {}
+        comm = getattr(self.engine, "community", None)
+        if comm is not None and self._s("community_enabled"):
+            cache = comm.cache or {}
+            for status, rows in (("community", cache.get("verified") or []),
+                                 ("community_pending", cache.get("pending") or [])):
+                for r in rows:
+                    fid = f"{status}:{r.get('category') or 'other'}"
+                    v, kind = r.get("value") or "", r.get("type")
+                    if kind == "domain" and norm_host(v):
+                        domains.setdefault(norm_host(v), fid)
+                    elif kind == "ip" and "/" in v:
+                        try:
+                            nets.append((ipaddress.ip_network(v, strict=False), fid))
+                        except ValueError:
+                            pass
+                    elif kind == "ip" and norm_ip(v):
+                        ips.setdefault(norm_ip(v), fid)
+                    elif kind == "url" and norm_url(v):
+                        urls.setdefault(norm_url(v), fid)
+                    elif kind == "hash":
+                        hashes.setdefault(v.lower(), fid)
         for c in self.meta["custom"]:
             v = c["value"]
             if "/" in v and not v.startswith("http"):
                 try:
-                    nets.append(ipaddress.ip_network(v, strict=False))
+                    nets.insert(0, (ipaddress.ip_network(v, strict=False), "custom"))
                     continue
                 except ValueError:
                     pass
@@ -336,6 +392,7 @@ class Threats:
                 urls[norm_url(v)] = "custom"
         with self.lock:
             self.domains, self.ips, self.urls, self.custom_nets = domains, ips, urls, nets
+            self.hashes = hashes
             self.loaded = True
             self._conn_seen.clear()   # lists changed: re-check open connections
         if self.busy == "loading":
@@ -349,6 +406,10 @@ class Threats:
     def _feed_cat(self, fid):
         if fid == "custom":
             return "custom"
+        if fid.startswith("community_pending"):
+            return "community_pending"
+        if fid.startswith("community"):
+            return "community"
         return next((f["cat"] for f in FEEDS if f["id"] == fid), "malware")
 
     def match_host(self, host: str):
@@ -374,13 +435,21 @@ class Threats:
             return ip, self.ips[ip]
         if self.custom_nets:
             a = ipaddress.ip_address(ip)
-            for n in self.custom_nets:
+            for n, fid in self.custom_nets:
                 if a.version == n.version and a in n:
-                    return str(n), "custom"
+                    return str(n), fid
         return None
 
+    def match_hash(self, sha256):
+        """A file fingerprint reported by the community -> (hash, feed id) or None."""
+        h = (sha256 or "").lower()
+        fid = getattr(self, "hashes", {}).get(h)
+        return (h, fid) if fid else None
+
     def _match_any(self, q):
-        """-> (host, (entry, feed_id) | None) for a link, domain or IP."""
+        """-> (host, (entry, feed_id) | None) for a link, domain, IP or file fingerprint (SHA-256)."""
+        if re.fullmatch(r"[0-9a-fA-F]{64}", (q or "").strip()):
+            return None, self.match_hash(q.strip())
         u = norm_url(q)
         host = u.split("/", 1)[0].split("?", 1)[0].split(":", 1)[0] if u else None
         m = None
@@ -433,6 +502,11 @@ class Threats:
     def _feed_name(self, fid):
         if fid == "custom":
             return "your watchlist"
+        if fid.startswith("community"):
+            from .community import CATEGORIES as CC
+            sub = CC.get(fid.split(":", 1)[-1], "").lower()
+            return ("the NetWarden community (not verified yet)" if fid.startswith("community_pending")
+                    else "the NetWarden community") + (f", as {sub}" if sub else "")
         return next((f["name"] for f in FEEDS if f["id"] == fid), fid)
 
     # ------------------------------------------------------------------ live checks
@@ -487,7 +561,7 @@ class Threats:
     # ------------------------------------------------------------------ stop and ask
     def ask_first(self, cat):
         """Hold this category's sites until the user decides? (ads are never held: far too many)"""
-        return (self.gate is not None and cat != "ads" and self._s("threat_ask_first")
+        return (self.gate is not None and cat not in ("ads", "community_pending") and self._s("threat_ask_first")
                 and not self.block_for(cat))
 
     def gate_decide(self, kind, value, packet):
@@ -526,6 +600,15 @@ class Threats:
             return "drop"
         if not self.ask_first(cat):
             return "pass"           # warn-only: the normal warning path reports it
+        if getattr(getattr(self.engine, "gaming", None), "active", False):
+            # gaming mode: nobody can answer a pop-up mid-game, so the site is blocked for this session
+            if entry not in self.session_deny:
+                self.session_deny[entry] = t + 3600
+                h = self._hit("dns" if kind == "dns" else "connection", what, entry, fid, force=True, **extra)
+                if h:
+                    h["blocked"] = True
+                    h["note"] = "blocked during gaming mode"
+            return "drop"
         with self.lock:
             h = self.holds.get(entry)
             if h is None:
@@ -727,6 +810,47 @@ class Threats:
         self._save()
         self.reload()
 
+    # ------------------------------------------------------------------ browsing a list
+    def _feed_rows(self, fid):
+        """All entries of one list as (value, kind) tuples, sorted; parsed once per file version."""
+        cache = self.__dict__.setdefault("_feed_cache", {})
+        if fid in ("community", "community_pending"):
+            comm = getattr(self.engine, "community", None)
+            rows = (comm.cache or {}).get("verified" if fid == "community" else "pending", []) if comm else []
+            kinds = {"domain": "site", "ip": "IP", "url": "link", "hash": "file"}
+            return sorted(((r.get("value", ""), kinds.get(r.get("type"), r.get("type")), r.get("category")) for r in rows))
+        f = next((x for x in FEEDS if x["id"] == fid), None)
+        if f is None:
+            raise KeyError("unknown list")
+        p = self.dir / f"{fid}.txt"
+        if not p.exists():
+            return []
+        mt = p.stat().st_mtime
+        hit = cache.get(fid)
+        if hit and hit[0] == mt:
+            return hit[1]
+        d, i, u = parse_feed(f["kind"], p.read_text(encoding="utf-8", errors="replace"))
+        rows = sorted([(x, "site", None) for x in d] + [(x, "IP", None) for x in i] + [(x, "link", None) for x in u])
+        cache[fid] = (mt, rows)
+        return rows
+
+    def feed_entries(self, fid, q="", offset=0, limit=200):
+        rows = self._feed_rows(fid)
+        q = (q or "").strip().lower()
+        hits = [r for r in rows if q in r[0].lower()] if q else rows
+        offset, limit = max(0, int(offset)), max(1, min(1000, int(limit)))
+        trusted = set(self.meta["trusted"])
+        f = next((x for x in FEEDS if x["id"] == fid), {"name": CATEGORIES.get(fid, fid), "cat": fid, "url": ""})
+        st = self.meta["feeds"].get(fid, {})
+        info = FEED_INFO.get(fid, {})
+        return {
+            "id": fid, "name": f["name"], "category": f.get("cat"), "url": f.get("url", ""), "by": info.get("by", ""),
+            "home": info.get("home", ""), "about": info.get("about", ""), "updated": st.get("updated"),
+            "error": st.get("error"), "total": len(rows), "matches": len(hits), "offset": offset,
+            "items": [{"value": v, "kind": k, "category": c, "trusted": v in trusted or any(p in trusted for p in parents(v))}
+                      for v, k, c in hits[offset:offset + limit]],
+        }
+
     # ------------------------------------------------------------------ UI state
     def info(self) -> dict:
         feeds = []
@@ -734,6 +858,12 @@ class Threats:
             st = self.meta["feeds"].get(f["id"], {})
             feeds.append({"id": f["id"], "name": f["name"], "category": f["cat"], "count": st.get("count", 0),
                           "updated": st.get("updated"), "error": st.get("error")})
+        comm = getattr(self.engine, "community", None)
+        if comm is not None and comm.configured:
+            for cid, key in (("community", "verified"), ("community_pending", "pending")):
+                feeds.append({"id": cid, "name": "NetWarden community: " + ("verified" if key == "verified" else "not verified yet"),
+                              "category": cid, "count": len((comm.cache or {}).get(key, [])),
+                              "updated": (comm.cache or {}).get("synced"), "error": comm.error})
         rid = self.meta.get("block_rule")
         rule = next((r for r in self.engine.rules if r["id"] == rid), None)
         day = time.time() - 86400

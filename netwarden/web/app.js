@@ -81,7 +81,8 @@ function left(ts) {
 function ago(ts) {
   const s = Date.now() / 1000 - ts;
   if (s < 5) return "now"; if (s < 60) return `${Math.round(s)}s ago`;
-  if (s < 3600) return `${Math.round(s / 60)}m ago`; return `${Math.round(s / 3600)}h ago`;
+  if (s < 3600) return `${Math.round(s / 60)}m ago`; if (s < 48 * 3600) return `${Math.round(s / 3600)}h ago`;
+  return `${Math.round(s / 86400)} days ago`;
 }
 const PALETTE = ["#38bdf8", "#f5a524", "#34d399", "#a78bfa", "#f472b6", "#60a5fa", "#fb923c", "#4ade80", "#e879f9", "#facc15", "#2dd4bf", "#f87171"];
 function color(s) { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; }
@@ -236,6 +237,22 @@ H.mode = (d) => { S.mode = d.mode; api("POST", "/api/settings", { ui_mode: d.mod
 H.tab = (d) => { S.tab = d.tab; render(); };
 H.pauseAll = (d) => act(api("POST", "/api/pause", { minutes: d.min ? +d.min : null }),
   d.min ? `Internet paused for ${d.min >= 60 ? d.min / 60 + " h" : d.min + " min"}` : "Internet paused until you resume it");
+H.gameStart = () => act(api("POST", "/api/gaming/start", {}), "Gaming mode on: pop-ups held, background apps paused");
+H.gameStop = () => act(api("POST", "/api/gaming/stop", {}), "Gaming mode off: everything is back to normal");
+H.gamePick = () => {
+  const v = $("#g-pick")?.value, t = $("#g-games");
+  if (!v || !t) return;
+  const cur = t.value.split(/\n/).map((x) => x.trim()).filter(Boolean);
+  if (!cur.some((x) => x.toLowerCase() === v.toLowerCase())) cur.push(v);
+  t.value = cur.join("\n");
+  toast(`${v} added: press Save gaming settings`);
+};
+H.gameSeen = () => { S.gameSeen = true; renderHeader(); };
+H.gameSavePause = () => {
+  const v = ($("#g-pause")?.value || "").split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+  const g = ($("#g-games")?.value || "").split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean);
+  act(api("POST", "/api/settings", { gaming_pause: v, gaming_games: g }), "Saved");
+};
 H.resumeAll = () => act(api("POST", "/api/resume"), "Internet is back on");
 H.pauseMenu = () => {
   modal(`<header><h2>Pause the internet</h2></header><div class="body"><p class="muted">Everything on this PC goes offline. It comes back on automatically when the time is up.</p>
@@ -605,6 +622,22 @@ function renderHeader() {
       <button class="btn sm danger" data-act="holdDecide" data-id="${esc(h.id)}" data-a="continue">Continue anyway</button>
       <button class="btn sm ghost" data-act="holdDecide" data-id="${esc(h.id)}" data-a="continue" data-r="1">Always trust this site</button></span></div>`;
   }
+  const gm = d.gaming || {};
+  if (gm.active) {
+    const pi = gm.ping?.internet, pr = gm.ping?.router;
+    const ms = (x) => (x && x.avg != null ? `${Math.round(x.last ?? x.avg)} ms` : "…");
+    n += `<div class="notice gaming"><b>🎮 Gaming mode${gm.game ? ": " + esc(gm.game) : ""}</b> · ping ${ms(pi)}${pi?.jitter ? ` (±${pi.jitter})` : ""}${pi?.loss ? ` · <b>${pi.loss}% lost</b>` : ""} · router ${ms(pr)}
+      ${gm.paused?.length ? ` · paused ${esc(gm.paused.join(", "))}` : ""}${gm.held ? ` · ${gm.held} notification${gm.held > 1 ? "s" : ""} held` : " · pop-ups held"}
+      <span class="hold-acts"><button class="btn sm" data-act="gameStop">End gaming mode</button></span></div>`;
+  } else if (gm.last && gm.last.held && Date.now() / 1000 - gm.last.ended < 3600 && !S.gameSeen) {
+    n += `<div class="notice info"><b>While you played</b> (${esc(gm.last.game || "gaming mode")}), NetWarden held ${gm.last.held} notification${gm.last.held > 1 ? "s" : ""}:
+      <ul style="margin:6px 0 4px 18px;padding:0">${(gm.held_items || []).slice(-8).map((h) => `<li>${esc(h.text)}</li>`).join("")}</ul>
+      <button class="btn sm ghost" data-act="gameSeen">Dismiss</button></div>`;
+  }
+  if (d.paused && S.mode === "pro") {   // Beginner shows its own big pause card
+    n += `<div class="notice hold"><b>⏸ The internet is paused</b> — ${d.paused.expires_at ? `it comes back by itself at ${when(d.paused.expires_at)} (${left(d.paused.expires_at)} left).` : "it stays off until you turn it back on."}
+      <span class="hold-acts"><button class="btn sm primary" data-act="resumeAll">▶ Turn internet back on</button></span></div>`;
+  }
   const im = d.install || {};
   if (im.active) {
     const c = im.counts || {};
@@ -626,7 +659,27 @@ function renderHeader() {
   if (!d.sim && !d.per_app_bytes) n += `<div class="notice">Per-app data counting is off — ${esc(d.sniffer_error || "the packet sniffer isn't running")}. You still see connections and total speed; data limits need this.</div>`;
   setHTML($("#notice"), n);
 }
-function setHTML(el, html) { if (el && el.__h !== html) { el.innerHTML = html; el.__h = html; } }
+// Redraws keep where you scrolled to: replacing a list's HTML would otherwise reset every scrolling box
+// inside it (and can make the page jump), so the positions are saved and put back after each redraw.
+function setHTML(el, html) {
+  if (!el || el.__h === html) return;
+  const boxes = [...el.querySelectorAll(".tablewrap, .scrollbox, .applist")].map((b) => [b.scrollTop, b.scrollLeft]);
+  const own = [el.scrollTop, el.scrollLeft];
+  const page = [window.scrollX, window.scrollY];
+  // also keep what you were typing (fields with an id that you changed) and which field had focus
+  const typed = [...el.querySelectorAll("input[id], textarea[id], select[id]")]
+    .filter((f) => f.type !== "checkbox" && f.value !== f.defaultValue).map((f) => [f.id, f.value]);
+  const focus = document.activeElement && el.contains(document.activeElement) ? document.activeElement.id : null;
+  el.innerHTML = html;
+  el.__h = html;
+  for (const [id, v] of typed) { const f = document.getElementById(id); if (f) f.value = v; }
+  if (focus) document.getElementById(focus)?.focus();
+  el.querySelectorAll(".tablewrap, .scrollbox, .applist").forEach((b, i) => {
+    if (boxes[i] && (boxes[i][0] || boxes[i][1])) { b.scrollTop = boxes[i][0]; b.scrollLeft = boxes[i][1]; }
+  });
+  if (own[0] || own[1]) { el.scrollTop = own[0]; el.scrollLeft = own[1]; }
+  if (window.scrollX !== page[0] || window.scrollY !== page[1]) window.scrollTo(page[0], page[1]);
+}
 
 // ------------------------------------------------------------------ BEGINNER
 function beginnerShell() {
@@ -634,6 +687,7 @@ function beginnerShell() {
     <div id="b-banner"></div>
     <div id="b-requests"></div>
     <div id="b-threats"></div>
+    <div id="b-gaming"></div>
     <div id="b-install"></div>
     <div id="b-activity"></div>
     <section class="card"><h2>Protection</h2><p class="sub">Choose how strict NetWarden is. You can change this any time, also from the tray icon near the clock.</p><div id="b-modes"></div></section>
@@ -668,6 +722,11 @@ function beginnerUpdate() {
     <p class="sub">These sites are on public lists of malware and scam sites. Don't enter passwords or download anything from them.</p><div class="applist">${recent.map((h) => `<div class="approw req">
       ${avatar({ name: h.app || h.what, friendly: h.app || h.what, exe: h.exe })}<div style="min-width:0"><div class="name">${esc(h.what)}</div><div class="what">${esc(h.app || (h.kind === "clipboard" ? "Copied link" : "Looked up by this PC"))} · ${esc(h.category_name)}${h.category === "custom" ? "" : " · " + esc(h.source)}</div></div>
       <div></div><div></div><div class="acts">${h.blocked || (tw.blocked || []).includes(h.entry) ? '<span class="state active">blocked</span>' : `<button class="btn danger" data-act="wBlock" data-v="${esc(h.entry)}">Block</button>`}<button class="btn" data-act="wTrustV" data-v="${esc(h.entry)}">Trust</button></div></div>`).join("")}</div></section>` : "");
+  const bg = d.gaming || {};
+  setHTML($("#b-gaming"), bg.active ? "" : `<section class="card"><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+      <div style="flex:1;min-width:240px"><h2 style="margin:0">🎮 Gaming mode</h2>
+      <p class="sub" style="margin:4px 0 0">${(d.settings.gaming_games || []).length ? `Starts with ${esc(d.settings.gaming_games.slice(0, 3).join(", "))}${d.settings.gaming_games.length > 3 ? "…" : ""}, or switch it on yourself` : "Switch it on before you play"}: no pop-ups, background downloads paused, the game gets priority.</p></div>
+      <button class="btn primary" data-act="gameStart" ${bg.available === false ? "disabled title='Needs NetWarden running as Administrator'" : ""}>Start gaming mode</button></div></section>`);
   const bi = d.install || {};
   setHTML($("#b-install"), bi.active ? "" : `<section class="card"><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
       <div style="flex:1;min-width:240px"><h2 style="margin:0">Installing software from an unknown source?</h2>
@@ -751,7 +810,7 @@ function beginnerUpdate() {
 }
 
 // ------------------------------------------------------------------ PRO
-const TABS = [["overview", "Overview"], ["perms", "Permissions"], ["apps", "Apps"], ["conns", "Connections"], ["eps", "Endpoints"], ["rules", "Rules"], ["dns", "DNS"], ["sites", "Checked sites"], ["install", "Install mode"], ["watch", "Watchlist"], ["alerts", "Alerts"], ["log", "Activity"], ["settings", "Settings"]];
+const TABS = [["overview", "Overview"], ["perms", "Permissions"], ["apps", "Apps"], ["conns", "Connections"], ["eps", "Endpoints"], ["rules", "Rules"], ["dns", "DNS"], ["sites", "Checked sites"], ["install", "Install mode"], ["watch", "Watchlist"], ["community", "Community"], ["alerts", "Alerts"], ["log", "Activity"], ["settings", "Settings"]];
 function proShell() {
   const tb = {
     overview: `<div class="toolbar"><button class="btn pause" data-act="pauseMenu">⏸ Pause internet…</button><button class="btn primary" data-act="newRule">+ New rule</button><div class="spacer"></div><span class="faint" id="p-uptime"></span></div>`,
@@ -774,6 +833,13 @@ function proShell() {
     settings: "",
     perms: "",
     install: "",
+    community: `<div class="toolbar comm-form"><b style="margin-right:4px">Submit a finding</b>
+      <input class="input" id="c-value" placeholder="Site, IP, link or SHA-256 fingerprint" style="width:300px">
+      <select class="input" id="c-type"><option value="">Detect type</option><option value="domain">Site</option><option value="ip">IP / range</option><option value="url">Link</option><option value="hash">File fingerprint</option></select>
+      <select class="input" id="c-cat"><option value="malware">Malware</option><option value="ransomware">Ransomware</option><option value="phishing">Phishing</option><option value="scam">Scam</option><option value="botnet">Botnet / C2</option><option value="spyware">Spyware</option><option value="adware">Adware</option><option value="tracker">Tracker</option><option value="other">Other</option></select>
+      <input class="input" id="c-desc" placeholder="What it does (optional)" style="width:220px">
+      <input class="input" id="c-evid" placeholder="Evidence link (optional)" style="width:200px">
+      <button class="btn primary" data-act="cSubmit">Submit</button></div>`,
   }[S.tab] ?? "";
   return `<nav class="tabs" id="p-tabs"></nav>${tb}<div id="p-body"></div>`;
 }
@@ -804,7 +870,7 @@ function proUpdate() {
   const counts = { install: d.install?.active ? (d.install.counts?.blocked || "on") : undefined, sites: (d.checked || []).length || undefined, alerts: d.activity?.today || undefined, watch: d.threats?.today || undefined, perms: (d.lockdown?.pending || []).length || undefined, apps: d.apps.length, conns: (d.connections || []).length, eps: (d.endpoints || []).length, rules: d.rules.length, dns: (d.dns || []).length };
   setHTML($("#p-tabs"), TABS.map(([k, l]) => `<button data-act="tab" data-tab="${k}" class="${S.tab === k ? "on" : ""}">${l}${counts[k] !== undefined ? `<span class="n">${counts[k]}</span>` : ""}</button>`).join(""));
   const body = $("#p-body");
-  const fn = { perms: proPerms, overview: proOverview, apps: proApps, conns: proConns, eps: proEps, rules: proRules, dns: proDns, sites: proSites, install: proInstall, watch: proWatch, alerts: proAlerts, log: proLog, settings: proSettings }[S.tab];
+  const fn = { perms: proPerms, overview: proOverview, apps: proApps, conns: proConns, eps: proEps, rules: proRules, dns: proDns, sites: proSites, community: proCommunity, install: proInstall, watch: proWatch, alerts: proAlerts, log: proLog, settings: proSettings }[S.tab];
   fn(body, d);
 }
 
@@ -992,16 +1058,16 @@ function proWatch(body, d) {
       <td>${catChip(h.category, h.category_name)}</td><td class="faint wrap">${esc(h.source)}</td>
       <td class="acts">${h.blocked || (w.blocked || []).includes(h.entry) ? '<span class="state active">blocked</span>' : `<button class="btn sm danger" data-act="wBlock" data-v="${esc(h.entry)}">Block</button>`}
         <button class="btn sm" data-act="wTrustV" data-v="${esc(h.entry)}">Trust</button></td></tr>`).join("");
-  const feeds = (w.feeds || []).map((f) => `<tr><td>${esc(f.name)}</td><td>${catChip(f.category, w.categories?.[f.category])}</td>
+  const feeds = (w.feeds || []).map((f) => `<tr data-act="wFeed" data-id="${esc(f.id)}" style="cursor:pointer" title="See what's on this list"><td>${esc(f.name)}</td><td>${catChip(f.category, w.categories?.[f.category])}</td>
       <td class="r num">${(f.count || 0).toLocaleString()}</td><td class="faint">${f.updated ? ago(f.updated) : "never"}</td>
-      <td class="${f.error ? "up" : "faint"} wrap">${f.error ? esc(f.error) : "ok"}</td></tr>`).join("");
+      <td class="${f.error ? "up" : "faint"} wrap">${f.error ? esc(f.error) : "ok"}</td><td class="acts"><button class="btn sm" data-act="wFeed" data-id="${esc(f.id)}">View</button></td></tr>`).join("");
   const list = (arr, act, label, fmt = (x) => x) => arr.length ? arr.map((x) => `<div class="rulerow"><div class="t"><b class="num">${esc(fmt(x))}</b></div><button class="btn sm" data-act="${act}" data-v="${esc(typeof x === "string" ? x : x.value)}">${label}</button></div>`).join("") : '<div class="empty">None yet.</div>';
   setHTML(body, `<div class="pro-grid"><div style="display:grid;gap:16px;align-content:start">
     <div class="card"><h2>Warnings <span class="faint" style="font-weight:400;font-size:12px">${w.enabled ? `${total.toLocaleString()} dangerous sites and addresses on the watchlist${w.busy ? " · " + esc(w.busy) + "…" : ""}` : "Watchlist is off"}</span></h2>
       <p class="sub">NetWarden checks every site an app looks up or connects to, and links you copy, against public lists of malware, scam and ad sites. It warns you first; <b>Block</b> stops every app from reaching the site.</p>
       <div class="tablewrap"><table class="t"><thead><tr><th>When</th><th>App</th><th>What</th><th>Site / link</th><th>Listed as</th><th>Source</th><th></th></tr></thead>
       <tbody>${hits || `<tr><td colspan="7" class="empty">${w.loaded ? "No dangerous sites seen. NetWarden warns you here and with a pop-up." : "Loading the lists…"}</td></tr>`}</tbody></table></div></div>
-    <div class="card"><h2>Lists</h2><div class="tablewrap"><table class="t"><thead><tr><th>List</th><th>Category</th><th class="r">Entries</th><th>Updated</th><th>Status</th></tr></thead><tbody>${feeds}</tbody></table></div>
+    <div class="card"><h2>Lists</h2><div class="tablewrap"><table class="t"><thead><tr><th>List</th><th>Category</th><th class="r">Entries</th><th>Updated</th><th>Status</th><th></th></tr></thead><tbody>${feeds}</tbody></table></div>
       <p class="faint" style="font-size:12px;margin-top:8px">Lists are downloaded once a day from the security projects named above. Big platforms (Google, GitHub, Dropbox, Discord…) are never flagged as a whole, even when someone hosts malware there.</p></div>
   </div><div style="display:grid;gap:16px;align-content:start">
     <div class="card"><h2 style="margin-bottom:6px">Protection</h2>
@@ -1020,6 +1086,61 @@ function proWatch(body, d) {
   </div></div>`);
 }
 const wq = () => ($("#w-q")?.value || "").trim();
+
+// ---- view one list in detail: what it is, where it comes from, every entry (searchable)
+const FEEDVIEW = { id: null, q: "", items: [], data: null, timer: null };
+async function feedLoad(more) {
+  const fv = FEEDVIEW;
+  const offset = more ? fv.items.length : 0;
+  try {
+    const r = await api("POST", "/api/threats/feed", { id: fv.id, q: fv.q, offset, limit: 200 });
+    fv.data = r;
+    fv.items = more ? fv.items.concat(r.items) : r.items;
+  } catch (e) { toast(e.message, { err: true }); return; }
+  feedRender();
+}
+function feedRender() {
+  const fv = FEEDVIEW, r = fv.data;
+  if (!r || !$("#fv-list")) return;
+  $("#fv-count").textContent = fv.q ? `${r.matches.toLocaleString()} of ${r.total.toLocaleString()} entries match` : `${r.total.toLocaleString()} entries`;
+  $("#fv-list").innerHTML = fv.items.map((it) => `<tr><td class="num wrap"><b>${esc(it.value)}</b></td><td class="faint">${esc(it.kind)}${it.category ? " · " + esc(it.category) : ""}</td>
+      <td class="acts">${it.trusted ? '<span class="chip okc">trusted by you</span>' : `<button class="btn sm" data-act="feedTrust" data-v="${esc(it.value)}" title="Never flag this (a false alarm)">Trust</button>`}</td></tr>`).join("")
+    || `<tr><td colspan="3" class="empty">${r.total ? "Nothing matches." : "This list hasn't been downloaded yet."}</td></tr>`;
+  $("#fv-more").classList.toggle("hidden", fv.items.length >= r.matches);
+}
+H.wFeed = async (d) => {
+  Object.assign(FEEDVIEW, { id: d.id, q: "", items: [], data: null });
+  const r = await api("POST", "/api/threats/feed", { id: d.id, q: "", offset: 0, limit: 200 }).catch((e) => { toast(e.message, { err: true }); });
+  if (!r) return;
+  FEEDVIEW.data = r; FEEDVIEW.items = r.items;
+  modal(`<header><h2>${esc(r.name)}</h2></header><div class="body">
+    <p style="margin-top:0">${esc(r.about)}</p>
+    <div class="kv" style="margin-bottom:10px">
+      <div>Maintained by</div><div>${esc(r.by || "—")}${r.home ? ` · <a href="${esc(r.home)}" target="_blank" rel="noopener noreferrer">website</a>` : ""}</div>
+      ${r.url ? `<div>Downloaded from</div><div class="num" style="word-break:break-all"><a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.url)}</a></div>` : ""}
+      <div>Category</div><div>${esc((S.data?.threats?.categories || {})[r.category] || r.category || "")}</div>
+      <div>Last updated</div><div>${r.updated ? when(r.updated) + " (" + ago(r.updated) + ")" : "never"}${r.error ? ` <span class="up">· last attempt failed: ${esc(r.error)}</span>` : ""}</div>
+    </div>
+    <div style="display:flex;gap:10px;align-items:center;margin-bottom:6px"><input class="input" id="fv-q" placeholder="Search this list…" style="flex:1"><span class="faint" id="fv-count"></span></div>
+    <div class="tablewrap" style="max-height:48vh;overflow:auto"><table class="t"><thead><tr><th>Entry</th><th>Type</th><th></th></tr></thead><tbody id="fv-list"></tbody></table></div>
+    <button class="btn sm hidden" id="fv-more" data-act="feedMore" style="margin-top:8px">Show more</button>
+    <p class="faint" style="font-size:12px">Big platforms (Google, GitHub, Dropbox…) on a list are never flagged as a whole. <b>Trust</b> stops NetWarden flagging an entry that you know is safe.</p></div>
+    <footer><button class="btn" data-act="close">Close</button></footer>`, {
+    wide: true,
+    onMount: () => {
+      const q = $("#fv-q");
+      q.oninput = () => { clearTimeout(FEEDVIEW.timer); FEEDVIEW.timer = setTimeout(() => { FEEDVIEW.q = q.value.trim(); feedLoad(false); }, 250); };
+      q.focus();
+      feedRender();
+    },
+  });
+};
+H.feedMore = () => feedLoad(true);
+H.feedTrust = (d) => act(api("POST", "/api/threats/trust", { value: d.v }), `${d.v} is trusted: it won't be flagged`).then(() => {
+  const it = FEEDVIEW.items.find((x) => x.value === d.v);
+  if (it) it.trusted = true;
+  feedRender();
+});
 H.holdDecide = (d) => act(api("POST", "/api/threats/decide", { id: d.id, action: d.a, remember: d.r === "1" }),
   d.a === "leave" ? "Left the site: it stays blocked" : d.r === "1" ? "Continuing; this site is trusted from now on" : "Continuing to the site");
 H.wCheck = async () => {
@@ -1052,7 +1173,8 @@ function proSites(body, d) {
       <td><b>${esc(r.site)}</b></td><td class="num faint">${esc(r.ip)}:${r.port}</td>
       <td>${r.result === "clean" ? '<span class="chip okc">Not listed</span>' : `${catChip(r.result, r.result_name)} <span class="faint">${esc(r.source || "")}</span>`}</td>
       <td class="r num">${r.count}</td>
-      <td class="acts">${blocked.includes(r.entry || r.site) ? '<span class="state active">blocked</span>' : `<button class="btn sm danger" data-act="wBlock" data-v="${esc(r.entry || r.site)}">Block site</button>`}</td></tr>`).join("")
+      <td class="acts">${blocked.includes(r.entry || r.site) ? '<span class="state active">blocked</span>' : `<button class="btn sm danger" data-act="wBlock" data-v="${esc(r.entry || r.site)}">Block site</button>`}
+        ${d.community?.signedIn ? `<button class="btn sm ghost" data-act="cPrefill" data-v="${esc(r.site)}" title="Share it with the NetWarden community">Submit</button>` : ""}</td></tr>`).join("")
       || `<tr><td colspan="7" class="empty">${d.threats?.enabled ? "No connections checked yet." : "Turn on the watchlist (Watchlist tab) to check sites."}</td></tr>`}</tbody></table></div>`);
 }
 
@@ -1145,6 +1267,131 @@ H.imPick = async () => {
 };
 H.imMark = (d) => { closeModal(); act(api("POST", "/api/install/mark_installer", { pid: +d.pid }), "Watching that installer"); };
 
+// ------------------------------------------------------------------ community watchlist
+const CLIST = [["pending", "Pending"], ["verified", "Verified"], ["rejected", "Rejected"], ["mine", "My submissions"]];
+S.comm = { list: "pending", items: {}, loadedAt: {}, err: null, reports: null };
+async function commLoad(which, force) {
+  const c = S.comm;
+  which = which || c.list;
+  if (!force && c.loadedAt[which] && Date.now() - c.loadedAt[which] < 30000) return;
+  c.loadedAt[which] = Date.now();
+  try {
+    if (which === "admin") c.reports = (await api("POST", "/api/community/admin_reports")).items;
+    else c.items[which] = (await api("POST", "/api/community/list", { status: which })).items;
+    c.err = null;
+  } catch (e) { c.err = e.message; }
+  if (S.tab === "community") render(true);
+}
+function commRow(it, cs) {
+  const pend = it.status === "pending";
+  const typeName = { domain: "Site", ip: "IP", url: "Link", hash: "File" }[it.type] || it.type;
+  const st = { pending: "Pending", verified: "Verified", rejected: "Rejected", removed: "Removed" }[it.status] || it.status;
+  const vote = (v, label, cls) => `<button class="btn sm ${it.myVote === v ? "primary" : ""} ${cls}" data-act="cVote" data-id="${esc(it.id)}" data-v="${it.myVote === v ? 0 : v}" ${!cs.signedIn || it.own || !pend ? "disabled" : ""} title="${it.own ? "You can't vote on your own submission" : ""}">${label}</button>`;
+  return `<tr><td><span class="chip ${it.status === "verified" ? "okc" : it.status === "pending" ? "limited" : "idle"}">${esc(st)}</span>${it.flagged ? ' <span class="chip blocked" title="Reported by several users; an admin will review it">under review</span>' : ""}</td>
+    <td class="wrap"><b class="num">${esc(it.value)}</b><div class="faint">${esc(typeName)} · ${esc((cs.categories || {})[it.category] || it.category)}${it.description ? " · " + esc(it.description) : ""}</div>
+      ${it.evidence ? `<div class="faint" style="font-size:11.5px">evidence: <a href="${/^https?:/i.test(it.evidence) ? esc(it.evidence) : "#"}" target="_blank" rel="noopener noreferrer">${esc(it.evidence)}</a></div>` : ""}
+      ${it.reason && it.status !== "pending" ? `<div class="faint" style="font-size:11.5px">${esc(it.reason)}</div>` : ""}</td>
+    <td class="faint">${esc(it.authorName || "")}${it.own ? " (you)" : ""}<div style="font-size:11.5px">${it.createdAt ? when(it.createdAt) : ""}</div></td>
+    <td class="r num"><b>${it.score > 0 ? "+" : ""}${it.score || 0}</b><div class="faint" style="font-size:11px">▲${it.up || 0} ▼${it.down || 0}</div></td>
+    <td class="acts">${pend ? vote(1, "▲ Confirm", "ok") + vote(-1, "▼ Dispute", "danger") : ""}
+      ${cs.signedIn && !it.own ? `<button class="btn sm ghost" data-act="cReport" data-kind="submission" data-id="${esc(it.id)}" data-label="${esc(it.value)}">Report</button>
+      <button class="btn sm ghost" data-act="cReport" data-kind="user" data-id="${esc(it.authorUid || "")}" data-label="${esc(it.authorName || "")}">Report user</button>` : ""}
+      ${cs.admin ? `<button class="btn sm" data-act="cAdmin" data-a="verify" data-sid="${esc(it.id)}">Verify</button><button class="btn sm" data-act="cAdmin" data-a="reject" data-sid="${esc(it.id)}">Reject</button><button class="btn sm danger" data-act="cAdmin" data-a="remove" data-sid="${esc(it.id)}">Remove</button>` : ""}</td></tr>`;
+}
+function proCommunity(body, d) {
+  const cs = d.community || {};
+  const s = d.settings;
+  const c = S.comm;
+  const row = (key, t, sub, dis) => `<div class="settings-row"><div class="t"><b>${t}</b><div>${sub}</div></div><label class="switch"><input type="checkbox" data-act="setting" data-key="${key}" ${s[key] ? "checked" : ""} ${dis ? "disabled" : ""}><span></span></label></div>`;
+  const lg = cs.login;
+  let account;
+  if (!cs.configured) {
+    account = `<p class="sub">The community server isn't set up in this copy of NetWarden yet. See <span class="num">backend/README.md</span> to connect it to a Firebase project.</p>`;
+  } else if (cs.signedIn) {
+    account = `<div style="display:flex;gap:12px;align-items:center">${cs.avatar ? `<img src="${esc(cs.avatar)}" alt="" width="40" height="40" style="border-radius:50%">` : ""}
+      <div style="flex:1"><b>${esc(cs.name || "")}</b>${cs.admin ? ' <span class="chip cap">admin</span>' : ""}<div class="faint">Signed in with ${cs.provider === "github" ? "GitHub" : "Stack Overflow"}${cs.profileUrl ? ` · <a href="${esc(cs.profileUrl)}" target="_blank" rel="noopener noreferrer">profile</a>` : ""}</div></div>
+      <button class="btn" data-act="cSignOut">Sign out</button></div>`;
+  } else if (lg && lg.status === "waiting" && lg.provider === "github") {
+    account = `<p class="sub">Go to <a href="${esc(lg.url)}" target="_blank" rel="noopener noreferrer"><b>${esc(lg.url)}</b></a> and enter this code:</p>
+      <div class="num" style="font-size:28px;font-weight:700;letter-spacing:4px;margin:6px 0 10px">${esc(lg.code)}</div>
+      <p class="faint" style="font-size:12px">Waiting for GitHub… NetWarden only asks for your public profile. <button class="btn sm ghost" data-act="cCancel">Cancel</button></p>`;
+  } else if (lg && lg.status === "waiting" && lg.provider === "stackoverflow") {
+    account = `<p class="sub">Finish signing in on the Stack Overflow page that opened. <a href="${esc(lg.url)}" target="_blank" rel="noopener noreferrer">Open it again</a></p>
+      <p class="faint" style="font-size:12px">Waiting for Stack Overflow… <button class="btn sm ghost" data-act="cCancel">Cancel</button></p>`;
+  } else {
+    account = `${lg && lg.status === "error" ? `<div class="notice" style="margin:0 0 10px">Sign-in failed: ${esc(lg.error || "")}</div>` : ""}
+      <p class="sub">Sign in to submit findings, vote on other users' submissions and report bad ones. Signing in is free; NetWarden only reads your public profile name and picture.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="cGithub" ${cs.github ? "" : "disabled title='GitHub sign-in is not set up'"}>Sign in with GitHub</button>
+      <button class="btn" data-act="cSO" ${cs.stackoverflow ? "" : "disabled title='Stack Overflow sign-in is not set up'"}>Sign in with Stack Overflow</button></div>`;
+  }
+  const lists = CLIST.filter(([k]) => k === "verified" || cs.signedIn).concat(cs.admin ? [["admin", "Admin: reports"]] : []);
+  if (!lists.some(([k]) => k === c.list)) c.list = lists[0][0];
+  if (cs.configured) commLoad(c.list);
+  let table;
+  if (c.list === "admin") {
+    table = (c.reports || []).map((r) => `<tr><td><span class="chip ${r.kind === "user" ? "blocked" : "limited"}">${r.kind === "user" ? "User" : "Submission"}</span></td>
+      <td class="wrap"><b>${esc(r.targetLabel || r.targetId)}</b><div class="faint">${esc((cs.reasons || {})[r.reason] || r.reason)}${r.details ? " · " + esc(r.details) : ""}</div><div class="faint" style="font-size:11.5px">${r.createdAt ? when(r.createdAt) : ""}</div></td>
+      <td class="acts"><button class="btn sm" data-act="cAdmin" data-a="dismiss" data-rid="${esc(r.id)}">Dismiss</button>
+        ${r.kind === "submission" ? `<button class="btn sm danger" data-act="cAdmin" data-a="remove" data-rid="${esc(r.id)}" data-sid="${esc(r.targetId)}">Remove submission</button><button class="btn sm" data-act="cAdmin" data-a="reject" data-rid="${esc(r.id)}" data-sid="${esc(r.targetId)}">Reject</button>`
+          : `<button class="btn sm danger" data-act="cAdmin" data-a="ban" data-rid="${esc(r.id)}" data-uid="${esc(r.targetId)}">Ban user</button>`}</td></tr>`).join("")
+      || `<tr><td colspan="3" class="empty">${c.reports ? "No open reports." : "Loading…"}</td></tr>`;
+    table = `<table class="t"><thead><tr><th>Reported</th><th>What and why</th><th></th></tr></thead><tbody>${table}</tbody></table>`;
+  } else {
+    const items = c.items[c.list];
+    table = `<table class="t"><thead><tr><th>Status</th><th>Finding</th><th>By</th><th class="r">Score</th><th></th></tr></thead><tbody>
+      ${(items || []).map((it) => commRow(it, cs)).join("") || `<tr><td colspan="5" class="empty">${items ? "Nothing here yet." : cs.configured ? "Loading…" : "Not connected."}</td></tr>`}</tbody></table>`;
+  }
+  setHTML(body, `<div class="pro-grid"><div style="display:grid;gap:16px;align-content:start">
+    <div class="card"><h2>Community watchlist</h2>
+      <p class="sub">Findings submitted by NetWarden users. New submissions are <b>pending</b> until the community votes: above <b>+100</b> net votes they become <b>verified</b> and protect everyone; below −100, or without enough support in 30 days, they are <b>rejected</b>. You can't vote on your own submissions.</p>
+      <nav class="tabs" style="margin-bottom:8px">${lists.map(([k, l]) => `<button data-act="cList" data-l="${k}" class="${c.list === k ? "on" : ""}">${l}</button>`).join("")}
+        <button data-act="cRefresh" title="Refresh">⟳</button></nav>
+      ${c.err ? `<div class="notice" style="margin:0 0 8px">${esc(c.err)}</div>` : ""}
+      <div class="tablewrap">${table}</div></div></div>
+    <div style="display:grid;gap:16px;align-content:start">
+      <div class="card"><h2>Your account</h2>${account}</div>
+      <div class="card"><h2 style="margin-bottom:6px">Protection</h2>
+        ${row("community_enabled", "Use the verified community list", `${cs.verified || 0} verified finding(s)${cs.synced ? ", updated " + ago(cs.synced) : ""}. Matches warn like the other lists.`)}
+        ${row("community_pending_warn", "Also warn about pending submissions", cs.signedIn ? `${cs.pending || 0} pending. Not verified yet, so these only warn, never block.` : "Sign in to receive warnings about unverified submissions.", !cs.signedIn)}
+        ${row("threat_block_community", "Block verified sites automatically", "Verified community findings are blocked like malware sites.")}
+        ${cs.error ? `<p class="faint" style="font-size:12px">Last sync: ${esc(cs.error)}</p>` : ""}
+        <button class="btn sm" data-act="cSync" style="margin-top:6px">Sync now</button></div>
+    </div></div>`);
+}
+const cv = (id) => ($(id)?.value || "").trim();
+H.cGithub = () => act(api("POST", "/api/community/github_start"), null).then((r) => { if (r && r.url) window.open(r.url, "_blank", "noopener"); });
+H.cSO = () => act(api("POST", "/api/community/so_start"), null).then((r) => { if (r && r.url) window.open(r.url, "_blank", "noopener"); });
+H.cCancel = () => act(api("POST", "/api/community/cancel_login"));
+H.cSignOut = () => act(api("POST", "/api/community/signout"), "Signed out").then(() => { S.comm.items = {}; S.comm.loadedAt = {}; });
+H.cList = (d) => { S.comm.list = d.l; commLoad(d.l, true); render(true); };
+H.cRefresh = () => commLoad(S.comm.list, true);
+H.cSync = () => act(api("POST", "/api/community/sync"), "Syncing the community lists…");
+H.cSubmit = () => {
+  const value = cv("#c-value");
+  if (!value) return toast("Enter a site, IP, link or file fingerprint", { err: true });
+  act(api("POST", "/api/community/submit", { value, type: cv("#c-type"), category: cv("#c-cat"), description: cv("#c-desc"), evidence: cv("#c-evid") }),
+    "Submitted: it's pending until the community votes").then(() => { ["#c-value", "#c-desc", "#c-evid"].forEach((i) => { if ($(i)) $(i).value = ""; }); commLoad("mine", true); commLoad("pending", true); });
+};
+H.cVote = (d) => act(api("POST", "/api/community/vote", { id: d.id, value: +d.v }), +d.v === 0 ? "Vote removed" : "Vote counted").then(() => commLoad(S.comm.list, true));
+H.cReport = (d) => {
+  const cs = S.data?.community || {};
+  modal(`<header><h2>Report ${d.kind === "user" ? "user " : ""}${esc(d.label)}</h2></header><div class="body">
+    <div class="field"><label>Why?</label><select class="input" id="cr-reason">${Object.entries(cs.reasons || {}).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></div>
+    <div class="field"><label>Details for the admins (optional)</label><textarea class="input" id="cr-details" rows="3" maxlength="1000"></textarea></div></div>
+    <footer><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-act="cReportSend" data-kind="${esc(d.kind)}" data-id="${esc(d.id)}" data-label="${esc(d.label)}">Send report</button></footer>`);
+};
+H.cReportSend = (d) => {
+  const body = { kind: d.kind, targetId: d.id, label: d.label, reason: $("#cr-reason").value, details: $("#cr-details").value };
+  closeModal();
+  act(api("POST", "/api/community/report", body), "Report sent to the admins");
+};
+H.cAdmin = (d) => {
+  if (["remove", "ban"].includes(d.a) && !confirm(d.a === "ban" ? "Ban this user? They won't be able to submit, vote or report." : "Remove this submission?")) return;
+  act(api("POST", "/api/community/admin_action", { action: d.a, reportId: d.rid, submissionId: d.sid, userId: d.uid }), "Done")
+    .then(() => { commLoad(S.comm.list, true); if (S.comm.list === "admin") commLoad("admin", true); });
+};
+H.cPrefill = (d) => { S.mode = "pro"; S.tab = "community"; render(true); setTimeout(() => { if ($("#c-value")) { $("#c-value").value = d.v; $("#c-value").focus(); } }, 50); };
+
 // ------------------------------------------------------------------ unusual activity (transfers, remote access, CPU/disk)
 const ALERT_KIND = { transfer: "Data transfer", remote: "Remote access", cpu: "CPU", disk: "Disk" };
 function proAlerts(body, d) {
@@ -1192,6 +1439,19 @@ function proSettings(body, d) {
     <div class="settings-row"><div class="t"><b>Reset usage counters</b><div>Sets today's and this month's data counts back to zero (data limits restart).</div></div><button class="btn" data-act="resetUsage">Reset</button></div>
     <div class="settings-row"><div class="t"><b>Remove all rules</b><div>Emergency undo: deletes every NetWarden rule and its firewall / QoS entries.</div></div><button class="btn danger" data-act="cleanup">Remove all</button></div>
     <div class="settings-row" style="border:0"><div class="t"><b>Quit NetWarden</b><div>Stops monitoring.</div></div><button class="btn danger" data-act="quit">Quit</button></div>
+      <h2 style="margin:18px 0 6px">🎮 Gaming mode</h2>
+      <p class="sub" style="margin:0 0 6px">Gaming mode only starts when you switch it on, or when one of the programs below opens (it ends a minute after that program closes).</p>
+      ${row("gaming_priority", "Give the game priority", "Above-normal CPU priority while it runs.")}
+      ${row("gaming_power", "High-performance power plan", "Switches the power plan while gaming and puts yours back afterwards.")}
+      ${row("gaming_dscp", "Mark game traffic for the router", "Tags the game's packets as gaming traffic (DSCP 46); routers with gaming / WMM priority send them first.")}
+      <div class="settings-row" style="display:block"><div class="t"><b>Pause these apps while gaming</b><div>Program names, separated by commas. Usually cloud sync and auto-updaters.</div></div>
+        <input class="input" id="g-pause" style="width:100%;margin-top:6px" value="${esc((s.gaming_pause || []).join(", "))}"></div>
+      <div class="settings-row" style="display:block;border:0"><div class="t"><b>Start gaming mode with these programs</b><div>Program name (e.g. VALORANT.exe) or full path, one per line. Leave empty to only switch it on yourself.</div></div>
+        <textarea class="input" id="g-games" rows="3" style="width:100%;margin-top:6px">${esc((s.gaming_games || []).join("\n"))}</textarea>
+        <div style="display:flex;gap:6px;margin-top:6px"><select class="input" id="g-pick" style="flex:1"><option value="">Add a program NetWarden has seen…</option>${(d.apps || []).filter((a) => a.exe && !/\\windows\\/i.test(a.exe)).map((a) => `<option value="${esc(a.exe.split("\\").pop())}">${esc(a.friendly)} (${esc(a.exe.split("\\").pop())})</option>`).join("")}</select>
+          <button class="btn sm" data-act="gamePick">Add</button></div>
+        <button class="btn sm" data-act="gameSavePause" style="margin-top:6px">Save gaming settings</button>
+        ${d.gaming?.active ? '<button class="btn sm" data-act="gameStop" style="margin:6px 0 0 6px">End gaming mode</button>' : '<button class="btn sm" data-act="gameStart" style="margin:6px 0 0 6px">Start gaming mode now</button>'}</div>
     </div><div style="display:grid;gap:16px;align-content:start"><div class="card"><h2 style="margin-bottom:10px">Updates</h2>${updateCard(d)}</div>
     <div class="card"><h2 style="margin-bottom:10px">Engine</h2><div class="kv">
       <div>Mode</div><div>${d.sim ? "Demo (simulated)" : "Live"}</div>

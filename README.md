@@ -40,6 +40,38 @@ NetWarden checks the sites your apps open against public lists of known **malwar
 - **Your own entries:** **Pro → Watchlist** lets you check any link, add sites, links, IPs or ranges to **My watchlist**, and **Trust** sites so they're never flagged.
 - **No false alarms on big platforms:** Google, GitHub, Dropbox, Discord and similar sites are never flagged as a whole, even though malware is often hosted on them.
 
+## Gaming mode
+
+Keeps online games smooth and uninterrupted. It never turns on by itself. It starts only when:
+- **you switch it on** (Beginner card, **Pro → Settings** or the tray menu); it stays on until you switch it off; or
+- **a program you chose opens** (**Pro → Settings → Start gaming mode with these programs**, for example `VALORANT.exe`); it ends a minute after that program closes.
+
+While it's on:
+
+- **No pop-ups.** Permission requests, warnings and alerts are held, and a summary appears when you stop playing. Dangerous sites are still blocked, just without asking.
+- **Background hogs are paused:** cloud sync and auto-updaters (OneDrive, Dropbox, Google Drive, Edge/Google/Adobe updaters…), editable in **Pro → Settings**. The pause has a safety timer, so it can't get stuck.
+- **The game gets priority:** above-normal CPU priority, the high-performance power plan, and its packets marked as gaming traffic (DSCP 46) for routers with gaming/WMM priority. The game is your chosen program, plus any program running from a game library folder (Steam, Epic, Riot, Battle.net, Xbox, EA, Ubisoft, GOG, `Games`). That folder check only picks which programs get priority; it never starts gaming mode.
+- **NetWarden waits too:** list downloads, update checks and community sync are postponed.
+- **A ping meter** in the banner shows your ping, jitter and packet loss to the internet and to your router, so you can see lag spikes as they happen.
+
+Everything is put back when gaming mode ends, including after a crash.
+
+## Community watchlist
+
+NetWarden users can share what they find. In **Pro → Community**, sign in with **GitHub** or **Stack Overflow**. Then you can:
+- **Submit a finding:** a site, IP or range, link, or file fingerprint (SHA-256), with a category (malware, ransomware, phishing, scam, botnet, spyware, adware, tracker) and optional evidence. **Pro → Checked sites** has a *Submit* button too.
+- **Vote** on other users' pending submissions: ▲ confirm or ▼ dispute. Each user has one vote per submission and can't vote on their own.
+- **Report** a wrong or abusive submission, or a user, to the admins.
+
+How submissions move:
+- **Pending** at first, visible to signed-in users.
+- **Verified** above **+100 net votes**. The verified list protects every NetWarden user, signed in or not. It's synced into the watchlist every 30 minutes and warns like the other lists; you can turn on automatic blocking.
+- **Rejected** below **−100**, or after 30 days without reaching +100.
+
+Signed-in users can **opt in to warnings about pending submissions**. Those only ever warn, never block. In installation mode, new programs are also checked against fingerprints the community has submitted.
+
+The server side is Firebase; see [backend/README.md](backend/README.md) to set up the project, sign-in apps and admins. Until it's configured, the Community tab says so and everything else works as before.
+
 ## Installation mode: installing software from an unknown source
 
 Turn on **installation mode** before you run an installer you don't fully trust. You can start it from the Beginner card, **Pro → Install mode** or the tray menu. Run the installer, then click **Installation finished**. While it's on, NetWarden:
@@ -170,7 +202,7 @@ netsh advfirewall set allprofiles firewallpolicy blockinbound,allowoutbound
 | Detecting "app X wants to connect" | NetWarden turns on Windows' *Filtering Platform Connection* failure auditing and subscribes to **Security event 5157** (connection blocked). Each event names the program, its process ID, and the destination address and port. |
 | Pop-ups | A small always-on-top window (Tk) in the bottom-right corner. Because it runs in the elevated NetWarden process, other non-admin programs can't click "Allow" for you. |
 | Connections, per-app traffic, DNS names | `psutil` and **WinDivert** (`pydivert`) in passive sniff mode. |
-| Blocks / pauses | Firewall rules named `NetWarden_*`. Open TCP connections are reset so a block takes effect immediately. *Pause internet* also drops packets in the kernel. |
+| Blocks / pauses | Firewall rules named `NetWarden_*`. Open TCP connections are reset so a block takes effect immediately. *Pause internet* also answers traffic in the kernel (WinDivert): open connections, IPv4 and IPv6, get an immediate reset and DNS lookups an immediate refusal, while DHCP and IPv6 neighbour discovery keep working. Apps see an ordinary disconnect and reconnect by themselves when the pause ends; the DNS cache is flushed at that moment. |
 | Upload speed limits | Windows QoS policies. |
 | Background / autostart | A Task Scheduler task at sign-in with *Run with highest privileges*. It runs `pythonw -m netwarden --background` (tray icon + pop-ups; log in `data\netwarden.log`). |
 | Window | A local page served on `127.0.0.1` and protected by a per-session token. It opens in a chromeless Edge app window. The installed `data` folder (token, rules) is readable by Administrators only. |
@@ -205,6 +237,7 @@ netwarden/
   monitor.py    per-app / connection / endpoint statistics
   winapi.py     Windows Firewall, QoS, WinDivert, event-5157 watcher, TCP reset
   threats.py    watchlist: malware / scam / ad lists, matching, warnings, blocking
+  community.py  community watchlist client (Firebase REST): sign-in, submit, vote, report, sync
   installmode.py installation mode: new-program blocking, file / system change tracking, hidden-code checks
   gate.py       holds dangerous sites until you choose (WinDivert); watchdog.py: unusual activity
   updater.py    update check + one-click install from GitHub

@@ -105,6 +105,10 @@ class Agent:
                 self.calls.popleft()()
             except Exception:
                 log.exception("agent call failed")
+        gaming = getattr(self.engine, "gaming", None)
+        if gaming is not None and gaming.active:
+            self._gaming_quiet(gaming)
+            return
         try:
             self._update_tray()
             self._prompts()
@@ -117,6 +121,46 @@ class Agent:
             self._activity_alerts()
         except Exception:
             log.exception("watchlist alert failed")
+        ended = getattr(self.engine, "gaming_ended", None)
+        if ended:
+            self.engine.gaming_ended = None
+            n = len(ended.get("held", []))
+            if n and self.icon:
+                try:
+                    self.icon.notify(f"{n} notification(s) were held while you played. Open NetWarden to see them.",
+                                     "NetWarden: gaming mode ended")
+                except Exception:
+                    pass
+
+    def _gaming_quiet(self, gaming):
+        """Gaming mode: no pop-ups. Close any that are open, and collect what would have popped up."""
+        try:
+            self._update_tray()
+        except Exception:
+            pass
+        for attr in ("popup", "tpopup", "hpopup", "apopup"):
+            w = getattr(self, attr, None)
+            if w is not None:
+                try:
+                    w.destroy()
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        self.popup_ids = []
+        self.hpopup_id = None
+        th = getattr(self.engine, "threats", None)
+        if th is not None:
+            for h in th.take_alerts():
+                gaming.hold("watchlist", f"{h.get('app') or 'An app'} opened {h['what']} ({h['category_name']})")
+        wd = getattr(self.engine, "watchdog", None)
+        if wd is not None:
+            for f in wd.take_alerts():
+                gaming.hold("activity", f["title"])
+        ld = self.engine.lockdown
+        for p in (ld.pending_list() if ld.mode == "ask" else []):
+            if p["id"] not in self.notified:
+                self.notified.add(p["id"])
+                gaming.hold("permission", f"{p['app_name']} wants to connect (blocked until you decide)")
 
     # ------------------------------------------------------------------ unusual activity
     def _activity_alerts(self):
@@ -701,6 +745,19 @@ class Agent:
                     log.warning("mode change failed: %s", ex)
             return f
 
+        def toggle_gaming(icon, item):
+            try:
+                if e.gaming.active:
+                    e.gaming.stop_mode("you turned it off")
+                else:
+                    e.gaming.start_mode("", manual=True)
+                    icon.notify("Gaming mode is on: pop-ups held, background apps paused.", "NetWarden")
+            except Exception as ex:  # noqa: BLE001
+                try:
+                    icon.notify(str(ex), "NetWarden: gaming mode")
+                except Exception:
+                    pass
+
         def toggle_install(icon, item):
             im = e.installmode
             try:
@@ -730,6 +787,9 @@ class Agent:
             pystray.MenuItem("Block all except allowed apps", set_mode("allowlist"),
                              checked=lambda item: ld.mode == "allowlist", radio=True),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Gaming mode", toggle_gaming,
+                             checked=lambda item: bool(e.gaming.active),
+                             enabled=lambda item: not e.sim and e.admin),
             pystray.MenuItem("Installation mode", toggle_install,
                              checked=lambda item: bool(e.installmode.s.get("active")),
                              enabled=lambda item: not e.sim and e.admin),

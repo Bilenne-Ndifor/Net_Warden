@@ -1,0 +1,90 @@
+rules_version = '2';
+
+// NetWarden community watchlist.
+// Clients may only create: their profile, pending submissions, their own vote, reports.
+// Scores, statuses, bans and report outcomes are written by Cloud Functions (admin rights bypass rules).
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function userDoc(uid) { return /databases/$(db)/documents/users/$(uid); }
+    function notBanned() {
+      return !exists(userDoc(me())) || get(userDoc(me())).data.get('banned', false) != true;
+    }
+    function isAdmin() { return signedIn() && exists(/databases/$(db)/documents/admins/$(me())); }
+    function str(v, max) { return v is string && v.size() <= max; }
+
+    // community settings (thresholds): readable by everyone, changed in the console only
+    match /config/{doc} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /admins/{uid} {
+      allow read: if signedIn() && me() == uid;
+      allow write: if false;
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn();
+      // GitHub users create their own profile at first sign-in (Stack Overflow profiles come from the function)
+      allow create: if signedIn() && me() == uid
+        && request.resource.data.keys().hasOnly(['name', 'avatar', 'profileUrl', 'provider', 'createdAt'])
+        && str(request.resource.data.name, 100) && str(request.resource.data.get('avatar', ''), 500)
+        && str(request.resource.data.get('profileUrl', ''), 500) && request.resource.data.createdAt == request.time;
+      allow update: if signedIn() && me() == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'avatar', 'profileUrl'])
+        && str(request.resource.data.name, 100);
+      allow delete: if false;
+    }
+
+    match /submissions/{sid} {
+      // the verified list protects everyone; pending / rejected are for signed-in users
+      allow read: if resource.data.status == 'verified' || signedIn();
+      allow create: if signedIn() && notBanned()
+        && request.resource.data.keys().hasOnly(['type', 'value', 'category', 'description', 'evidence',
+                                                 'authorUid', 'createdAt', 'status', 'score', 'up', 'down', 'reports'])
+        && request.resource.data.type in ['domain', 'ip', 'url', 'hash']
+        && str(request.resource.data.value, 2000) && request.resource.data.value.size() > 0
+        && request.resource.data.category in ['malware', 'ransomware', 'phishing', 'scam', 'botnet', 'spyware',
+                                              'adware', 'tracker', 'other']
+        && str(request.resource.data.get('description', ''), 1000)
+        && str(request.resource.data.get('evidence', ''), 1000)
+        && request.resource.data.authorUid == me()
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.status == 'pending'
+        && request.resource.data.score == 0 && request.resource.data.up == 0
+        && request.resource.data.down == 0 && request.resource.data.reports == 0;
+      allow update, delete: if false;
+
+      // one vote per user (the document id is the voter's uid); not on your own submission; only while pending
+      match /votes/{uid} {
+        function sub() { return get(/databases/$(db)/documents/submissions/$(sid)).data; }
+        allow read: if signedIn() && (me() == uid || isAdmin());
+        allow create, update: if signedIn() && notBanned() && me() == uid
+          && request.resource.data.keys().hasOnly(['value', 'at'])
+          && request.resource.data.value in [1, -1]
+          && request.resource.data.at == request.time
+          && sub().status == 'pending' && sub().authorUid != me();
+        allow delete: if signedIn() && me() == uid && sub().status == 'pending';
+      }
+    }
+
+    // reports of submissions or users go to the admins
+    match /reports/{rid} {
+      allow create: if signedIn() && notBanned()
+        && request.resource.data.keys().hasOnly(['kind', 'targetId', 'targetLabel', 'reason', 'details',
+                                                 'reporterUid', 'createdAt', 'status'])
+        && request.resource.data.kind in ['submission', 'user']
+        && str(request.resource.data.targetId, 200) && str(request.resource.data.get('targetLabel', ''), 300)
+        && request.resource.data.reason in ['wrong', 'spam', 'harmful', 'abuse', 'other']
+        && str(request.resource.data.get('details', ''), 1000)
+        && request.resource.data.reporterUid == me()
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.status == 'open';
+      allow read: if isAdmin() || (signedIn() && resource.data.reporterUid == me());
+      allow update, delete: if false;
+    }
+  }
+}

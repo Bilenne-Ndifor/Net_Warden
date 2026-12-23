@@ -80,6 +80,24 @@ def make_server(engine, port: int, token: str, on_quit, on_open=None):
                 return self._json({"app": "NetWarden"})
             if u.path == "/api/icon":
                 return self._icon(parse_qs(u.query))
+            if u.path == "/api/community/so_callback":   # the browser comes back here after Stack Overflow sign-in
+                q = parse_qs(u.query)
+                try:
+                    if q.get("error"):
+                        raise ValueError(q.get("error_description", q["error"])[0])
+                    engine.community.stackoverflow_callback(q.get("code", [""])[0], q.get("state", [""])[0])
+                    msg, ok = "You're signed in to the NetWarden community. You can close this tab.", True
+                except Exception as e:  # noqa: BLE001
+                    msg, ok = f"Sign-in failed: {e}", False
+                import html as _h
+                body = (f"<!doctype html><meta charset=utf-8><title>NetWarden</title><body style='font:16px Segoe UI,sans-serif;"
+                        f"padding:40px;color:{'#1e6b3a' if ok else '#b3261e'}'><h2>NetWarden</h2><p>{_h.escape(msg)}</p>").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if u.path == "/api/install/report":   # a download link: token in the query, like /api/icon
                 q = parse_qs(u.query)
                 if q.get("t", [""])[0] != token:
@@ -153,6 +171,12 @@ def make_server(engine, port: int, token: str, on_quit, on_open=None):
                     return self._json(engine.updater.check())
                 if p == "/api/update/install":
                     return self._json(engine.updater.install_async())
+                if p.startswith("/api/community/"):
+                    return self._json(self._community(p[len("/api/community/"):], b, engine.community))
+                if p == "/api/gaming/start":
+                    return self._json(engine.gaming.start_mode(b.get("game", ""), manual=True))
+                if p == "/api/gaming/stop":
+                    return self._json(engine.gaming.stop_mode("you turned it off"))
                 if p.startswith("/api/install/"):
                     im = engine.installmode
                     what = p[len("/api/install/"):]
@@ -204,6 +228,45 @@ def make_server(engine, port: int, token: str, on_quit, on_open=None):
             except (ValueError, KeyError) as e:
                 return self._json({"error": str(e).strip("'")}, 400)
 
+        def _community(self, what, b, c):
+            from .community import CommunityError
+            try:
+                if what == "status":
+                    return c.status()
+                if what == "github_start":
+                    return c.github_start()
+                if what == "so_start":
+                    host = self.headers.get("Host") or "localhost"
+                    port = host.split(":")[1] if ":" in host else "80"
+                    return c.stackoverflow_start(f"http://localhost:{port}/api/community/so_callback")
+                if what == "cancel_login":
+                    c.login = None
+                    return {"ok": True}
+                if what == "signout":
+                    c.sign_out()
+                    return {"ok": True}
+                if what == "submit":
+                    return c.submit(b.get("value", ""), b.get("type") or None, b.get("category", "malware"),
+                                    b.get("description", ""), b.get("evidence", ""))
+                if what == "list":
+                    return {"items": c.list(b.get("status", "pending"))}
+                if what == "vote":
+                    return c.vote(b.get("id", ""), int(b.get("value", 0)))
+                if what == "report":
+                    return c.report(b.get("kind"), b.get("targetId"), b.get("reason"), b.get("details", ""),
+                                    b.get("label", ""))
+                if what == "sync":
+                    threading.Thread(target=c.sync, daemon=True).start()
+                    return {"ok": True}
+                if what == "admin_reports":
+                    return {"items": c.admin_reports(b.get("status", "open"))}
+                if what == "admin_action":
+                    return c.admin_action(b.get("action"), reportId=b.get("reportId"), submissionId=b.get("submissionId"),
+                                          userId=b.get("userId"), note=b.get("note", ""))
+            except CommunityError as e:
+                raise ValueError(str(e)) from None
+            raise KeyError("unknown community action")
+
         def _threats_post(self, what, b, th):
             v = b.get("value", "")
             if what == "update":
@@ -211,6 +274,8 @@ def make_server(engine, port: int, token: str, on_quit, on_open=None):
                 return {"ok": True}
             if what == "check":
                 return th.check(v)
+            if what == "feed":
+                return th.feed_entries(b.get("id", ""), b.get("q", ""), b.get("offset", 0), b.get("limit", 200))
             if what == "decide":
                 if b.get("action") not in ("continue", "leave"):
                     raise ValueError("action must be continue or leave")

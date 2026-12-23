@@ -1,0 +1,8 @@
+{
+  "_help": "Firebase project for the community watchlist. These values are public (they identify the project; security comes from backend/firestore.rules). See backend/README.md.",
+  "apiKey": "",
+  "projectId": "",
+  "functionsRegion": "us-central1",
+  "githubClientId": "",
+  "stackOverflowClientId": ""
+}

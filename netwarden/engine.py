@@ -37,12 +37,22 @@ DEFAULT_SETTINGS = {
     "threat_ask_first": True,       # hold a dangerous site until the user chooses Continue or Leave
     "threat_check_clipboard": True,  # check links copied to the clipboard
     "threat_auto_update": True,     # download the lists daily
+    "community_enabled": True,      # use the community's verified list (synced every 30 minutes)
+    "community_pending_warn": False,  # also warn about submissions that aren't verified yet (signed-in users)
+    "threat_block_community": False,  # block community-verified sites automatically
     "watch_activity": True,         # flag large transfers, remote access and heavy resource use
     "watch_remote": True,           # flag inbound remote-access sessions (RDP, SSH, VNC, AnyDesk...)
     "watch_upload_mb": 200,         # flag an app that uploads more than this in 10 minutes
     "watch_download_mb": 2000,      # ... or downloads more than this
     "watch_cpu_pct": 50,            # ... or keeps the CPU this busy (half for remotely started programs)
     "install_max_hours": 4,         # installation mode ends by itself after this long (fail-safe)
+    "gaming_power": True,           # ... switches to the high-performance power plan
+    "gaming_priority": True,        # ... gives the game "above normal" CPU priority
+    "gaming_dscp": True,            # ... marks the game's packets as gaming traffic for the router
+    "gaming_pause": ["onedrive.exe", "dropbox.exe", "googledrivefs.exe", "box.exe", "megasync.exe",
+                     "iclouddrive.exe", "microsoftedgeupdate.exe", "googleupdate.exe", "adobearm.exe",
+                     "armsvc.exe", "teamsupdate.exe"],   # background apps paused while gaming
+    "gaming_games": [],             # programs that start gaming mode when they open (exe names or full paths)
 }
 THEMES = ("classic", "classic-dark", "modern")
 MAX_IPS_PER_RULE = 100
@@ -145,12 +155,18 @@ class Engine:
         self._enf_lock = threading.Lock()
         from .updater import Updater
         self.updater = Updater(self)
+        from .community import Community
+        self.community = Community(self, data)
         from .threats import Threats
         self.threats = Threats(self, data)
+        self.community.on_change = lambda: threading.Thread(target=self.threats.reload, daemon=True).start()
         from .watchdog import Watchdog
         self.watchdog = Watchdog(self, data)
         from .installmode import InstallMode
         self.installmode = InstallMode(self, data)
+        from .gaming import Gaming
+        self.gaming = Gaming(self, data)
+        self.gaming_ended = None
         # drop timed rules that expired while we were closed
         t = time.time()
         before = len(self.rules_store.data["rules"])
@@ -191,7 +207,9 @@ class Engine:
         self.log("info", f"NetWarden {__version__} started in {mode} mode.")
         self.updater.start()
         self.threats.start()
+        self.community.start()
         self.watchdog.start()
+        self.gaming.start()
         try:
             self.installmode.resume()
         except Exception:
@@ -205,7 +223,9 @@ class Engine:
         self.running = False
         self.updater.stop()
         self.threats.stop()
+        self.community.stop()
         self.watchdog.stop()
+        self.gaming.stop()
         self.installmode.suspend()
         try:
             self.usage.save()
@@ -420,6 +440,13 @@ class Engine:
         elif not want_drop and self.dropper is not None:
             self.dropper.close()
             self.dropper = None
+        # a pause just ended (resumed, timed out or deleted): clear failed lookups so apps reconnect at once
+        paused_now = any(r.get("pause_all") and r.get("enabled", True) for r in self.rules)
+        if getattr(self, "_paused_prev", False) and not paused_now:
+            after = getattr(self.src, "after_pause", None)
+            if after:
+                threading.Thread(target=after, daemon=True).start()
+        self._paused_prev = paused_now
 
         # leaving block-all: restore the normal outbound policy BEFORE removing allow rules.
         # If restoring fails, keep the allow rules: never leave the PC on Block without them.
@@ -768,7 +795,9 @@ class Engine:
             "version": __version__,
             "update": self.updater.info(),
             "threats": self.threats.info(),
+            "community": self.community.status(),
             "activity": self.watchdog.info(),
+            "gaming": self.gaming.info(),
             "install": self.installmode.info(full),
             "total": {k: round(v) for k, v in m.total.items()},
             "today": {"up": sysu["d"][0], "down": sysu["d"][1]},

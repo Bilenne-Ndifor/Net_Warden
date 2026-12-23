@@ -110,7 +110,7 @@ class Updater:
         if self._stop.wait(25):          # let start-up (firewall reconcile) settle first
             return
         while True:
-            if self.engine.settings.get("auto_update_check", True):
+            if self.engine.settings.get("auto_update_check", True) and not getattr(getattr(self.engine, "gaming", None), "active", False):
                 self.check()
             if self._stop.wait(CHECK_EVERY):
                 return

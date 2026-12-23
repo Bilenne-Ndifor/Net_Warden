@@ -1067,6 +1067,13 @@ class InstallMode:
                     # compressed data is common in games and installers, so it's a note, not an alarm
                     flags.append("packed / compressed contents (can hide code; common in games and installers)")
             name = os.path.basename(p)
+            th = getattr(self.engine, "threats", None)
+            if th is not None and getattr(th, "hashes", None) and ext in (".exe", ".dll", ".sys", ".scr", ".msi"):
+                from .installreport import sha256
+                rec["sha256"] = rec.get("sha256") or sha256(p, limit=300 * 1024 * 1024)
+                m = th.match_hash(rec["sha256"]) if rec["sha256"] else None
+                if m:
+                    flags.append("reported by " + th._feed_name(m[1]))
             if name in SYSTEM_NAMES and not p.startswith(self.sysroot + os.sep):
                 flags.append(f"uses a Windows system name ({name}) outside the Windows folder")
             if re.search(r"\.(pdf|docx?|xlsx?|jpg|png|txt|mp4)\.(exe|scr|com|js|vbs)$", name, re.I):
@@ -1082,7 +1089,10 @@ class InstallMode:
                     flags.append("Microsoft Defender found a threat")
             rec["flags"] = list(dict.fromkeys(flags))
             rec["scanned"] = True
-            serious = [f for f in rec["flags"] if f.startswith(("Microsoft Defender", "uses a Windows", "double"))]
+            serious = [f for f in rec["flags"] if f.startswith(("Microsoft Defender", "uses a Windows", "double",
+                                                                   "reported by the NetWarden community,",
+                                                                   "reported by the NetWarden community as"))
+                       or f == "reported by the NetWarden community"]
             if serious:
                 self._finding("program", f"Suspicious program: {rec['name']}", f"{p}: " + "; ".join(rec["flags"]),
                               "high", item={"path": p})

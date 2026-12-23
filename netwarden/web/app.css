@@ -469,3 +469,12 @@ body.theme-classic.classic-dark {
 .report-box { margin: 12px 0 4px; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel-2); }
 .report-box a.btn { text-decoration: none; }
 .theme-classic .report-box { background: var(--c-win); border: 0; box-shadow: var(--sunken); }
+
+/* community tab */
+.comm-form { flex-wrap: wrap; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+
+/* gaming mode banner */
+.notice.gaming { border-color: #3b5bdb; background: #10183a; color: #cfd8ff; }
+.theme-classic .notice.gaming { background: #e8ecff; color: #000; border: 2px solid #0a246a; }
+.theme-classic.classic-dark .notice.gaming { background: #1b2340; color: var(--c-text); }

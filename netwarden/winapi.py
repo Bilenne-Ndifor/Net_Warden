@@ -436,22 +436,66 @@ class Sniffer(threading.Thread):
 
 
 class Dropper:
-    """Kernel-side drop of all non-loopback IP traffic: makes 'Pause internet' instant,
-    including already-open connections and QUIC/UDP streams the firewall would let finish."""
+    """'Pause internet', instant and clean: takes all non-loopback IP traffic and, instead of silently
+    dropping it, ends open TCP connections with a reset and refuses DNS lookups at once (see pausefx),
+    while DHCP and IPv6 neighbour discovery keep working. Apps see a normal disconnect and reconnect
+    by themselves when the pause ends. Everything else, including QUIC/UDP streams, is dropped."""
 
     FILTER = ("(ip and ip.DstAddr != 127.0.0.1 and ip.SrcAddr != 127.0.0.1) or "
               "(ipv6 and ipv6.DstAddr != ::1 and ipv6.SrcAddr != ::1)")
 
     def __init__(self):
         import pydivert
-        self.w = pydivert.WinDivert(self.FILTER, priority=-500, flags=pydivert.Flag.DROP)
+        self.pydivert = pydivert
+        self.w = pydivert.WinDivert(self.FILTER, priority=-500)
         self.w.open()
+        self.running = True
+        self.resets = self.refused = 0
+        threading.Thread(target=self._run, daemon=True, name="pause").start()
+
+    def _run(self):
+        from . import pausefx
+        pd = self.pydivert
+        while self.running:
+            try:
+                p = self.w.recv()
+            except Exception:  # noqa: BLE001  (handle closed, or a bad packet)
+                if not self.running:
+                    break
+                time.sleep(0.01)
+                continue
+            try:
+                raw = bytes(p.raw)
+                if pausefx.keep(raw):
+                    self.w.send(p)
+                    continue
+                if p.is_outbound:
+                    reply = pausefx.tcp_reset(raw)
+                    if reply:
+                        self.resets += 1
+                    else:
+                        reply = pausefx.dns_refused(raw)
+                        self.refused += bool(reply)
+                    if reply:
+                        self.w.send(pd.Packet(reply, p.interface, pd.Direction.INBOUND))
+            except Exception:  # noqa: BLE001  (never let one packet stop the pause)
+                pass
+            # anything else: dropped (not sent on)
 
     def close(self):
+        self.running = False
         try:
             self.w.close()
         except Exception:
             pass
+
+
+def flush_dns_cache():
+    """Forget cached lookups (including ones that failed during a pause)."""
+    try:
+        return bool(ctypes.windll.dnsapi.DnsFlushResolverCache())
+    except Exception:
+        return False
 
 
 # --------------------------------------------------------------------------- blocked-connection watcher
@@ -711,6 +755,10 @@ class RealSource:
 
     def make_dropper(self):
         return Dropper()
+
+    def after_pause(self):
+        """The internet is back: clear lookups that failed during the pause so apps resolve afresh."""
+        flush_dns_cache()
 
     def stop(self):
         if self.sniffer:
