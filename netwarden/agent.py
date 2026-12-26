@@ -8,7 +8,6 @@ is no tray icon.
 from __future__ import annotations
 
 import logging
-import os
 import threading
 import time
 from collections import deque
@@ -748,7 +747,7 @@ class Agent:
         def toggle_gaming(icon, item):
             try:
                 if e.gaming.active:
-                    e.gaming.stop_mode("you turned it off")
+                    e.gaming.stop_mode("you turned it off", by_user=True)
                 else:
                     e.gaming.start_mode("", manual=True)
                     icon.notify("Gaming mode is on: pop-ups held, background apps paused.", "NetWarden")

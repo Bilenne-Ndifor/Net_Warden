@@ -9,7 +9,7 @@ if (qs.get("t")) { sessionStorage.setItem("nw_token", TOKEN); history.replaceSta
 const S = {
   mode: null, tab: "overview", data: null, shellKey: null,
   sort: { apps: ["rate", -1], conns: ["rate", -1], eps: ["rate", -1], rules: ["created_at", -1] },
-  filter: { apps: "", conns: "", eps: "", dns: "", log: "", sites: "", proto: "", cstate: "" },
+  filter: { apps: "", conns: "", eps: "", dns: "", log: "", sites: "", bapps: "", proto: "", cstate: "" },
   freeze: false, showIdle: false, pointerDown: false, failures: 0, lastOk: 0,
 };
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -237,6 +237,7 @@ H.mode = (d) => { S.mode = d.mode; api("POST", "/api/settings", { ui_mode: d.mod
 H.tab = (d) => { S.tab = d.tab; render(); };
 H.pauseAll = (d) => act(api("POST", "/api/pause", { minutes: d.min ? +d.min : null }),
   d.min ? `Internet paused for ${d.min >= 60 ? d.min / 60 + " h" : d.min + " min"}` : "Internet paused until you resume it");
+H.sset = (d) => { S.sset = d.k; render(true); };
 H.gameStart = () => act(api("POST", "/api/gaming/start", {}), "Gaming mode on: pop-ups held, background apps paused");
 H.gameStop = () => act(api("POST", "/api/gaming/stop", {}), "Gaming mode off: everything is back to normal");
 H.gamePick = () => {
@@ -332,6 +333,27 @@ H.delRule = (d) => {
   act(api("DELETE", `/api/rules/${d.id}`), r ? (r.pause_all ? "Internet is back on" : `Removed: ${r.name}`) : "Removed");
 };
 H.toggleRule = (d, el) => act(api("PATCH", `/api/rules/${d.id}`, { enabled: el.checked !== undefined ? el.checked : d.on !== "1" }));
+H.imIntro = () => modal(`<header><h2>Installing software from an unknown source?</h2></header><div class="body">
+  <p>Turn this on <b>before</b> you run the installer. While it's on:</p>
+  <ul style="margin:0 0 0 18px;padding:0;line-height:1.7"><li>new programs get <b>no internet</b> until you allow them;</li><li>you see every change the installer makes outside its own folder;</li><li>you get a report you can download afterwards.</li></ul>
+  <p>Click <b>Installation finished</b> when the installer is done.</p></div>
+  <footer><button class="btn" data-act="close">Not now</button><button class="btn primary" data-act="imGo">Start, then run the installer</button></footer>`);
+H.imGo = () => { closeModal(); H.imStart(); };
+H.checkLink = () => modal(`<header><h2>Check a link</h2></header><div class="body">
+  <p class="muted">Paste a web address, site name or IP address. NetWarden checks it against its lists of malware, scam and ad sites.</p>
+  <input class="input" id="ck-q" style="width:100%" placeholder="https://example.com" aria-label="Link to check"><div id="ck-result" style="margin-top:10px"></div></div>
+  <footer><button class="btn" data-act="close">Close</button><button class="btn primary" data-act="ckRun">Check</button></footer>`,
+  { onMount: () => { const i = $("#ck-q"); i.focus(); i.onkeydown = (e) => { if (e.key === "Enter") H.ckRun(); }; } });
+H.ckRun = async () => {
+  const q = ($("#ck-q")?.value || "").trim();
+  if (!q) return;
+  try {
+    const r = await api("POST", "/api/threats/check", { value: q });
+    $("#ck-result").innerHTML = r.listed
+      ? `<div class="notice" style="margin:0"><b>Don't open it.</b> ${esc(r.entry)} is listed as ${esc(r.category_name.toLowerCase())} by ${esc(r.source)}. <button class="btn sm danger" data-act="wBlock" data-v="${esc(r.entry)}">Block it</button></div>`
+      : `<div class="notice info" style="margin:0">${r.trusted ? "You trust this site." : "Not on any list. That doesn't prove it's safe, only that it isn't a known bad site."}</div>`;
+  } catch (e) { toast(e.message, { err: true }); }
+};
 H.showIdle = () => { S.showIdle = !S.showIdle; render(); };
 H.kill = (d) => act(api("POST", "/api/kill", { lip: d.lip, lport: +d.lport, rip: d.rip, rport: +d.rport }), `Closed connection to ${d.rip}:${d.rport}`);
 H.blockIp = (d) => blockTarget(d.ip, d.exe, d.name);
@@ -627,7 +649,7 @@ function renderHeader() {
     const pi = gm.ping?.internet, pr = gm.ping?.router;
     const ms = (x) => (x && x.avg != null ? `${Math.round(x.last ?? x.avg)} ms` : "…");
     n += `<div class="notice gaming"><b>🎮 Gaming mode${gm.game ? ": " + esc(gm.game) : ""}</b> · ping ${ms(pi)}${pi?.jitter ? ` (±${pi.jitter})` : ""}${pi?.loss ? ` · <b>${pi.loss}% lost</b>` : ""} · router ${ms(pr)}
-      ${gm.paused?.length ? ` · paused ${esc(gm.paused.join(", "))}` : ""}${gm.held ? ` · ${gm.held} notification${gm.held > 1 ? "s" : ""} held` : " · pop-ups held"}
+      ${gm.capture_paused ? " · <b>⚠ dangerous-site blocking paused (anti-cheat mode)</b>" : ""}${gm.paused?.length ? ` · paused ${esc(gm.paused.join(", "))}` : ""}${gm.held ? ` · ${gm.held} notification${gm.held > 1 ? "s" : ""} held` : " · pop-ups held"}
       <span class="hold-acts"><button class="btn sm" data-act="gameStop">End gaming mode</button></span></div>`;
   } else if (gm.last && gm.last.held && Date.now() / 1000 - gm.last.ended < 3600 && !S.gameSeen) {
     n += `<div class="notice info"><b>While you played</b> (${esc(gm.last.game || "gaming mode")}), NetWarden held ${gm.last.held} notification${gm.last.held > 1 ? "s" : ""}:
@@ -684,13 +706,13 @@ function setHTML(el, html) {
 // ------------------------------------------------------------------ BEGINNER
 function beginnerShell() {
   return `<div class="b-wrap">
-    <div id="b-banner"></div>
+    <div id="b-status"></div>
     <div id="b-requests"></div>
     <div id="b-threats"></div>
-    <div id="b-gaming"></div>
-    <div id="b-install"></div>
     <div id="b-activity"></div>
-    <section class="card"><h2>Protection</h2><p class="sub">Choose how strict NetWarden is. You can change this any time, also from the tray icon near the clock.</p><div id="b-modes"></div></section>
+    <section class="card"><h2>Apps using the internet</h2><p class="sub">Block an app, pause it for a while, or limit how much it can use. Changes apply right away.</p>
+      <input class="input b-search" id="b-q" placeholder="Search for an app…" value="${esc(S.filter.bapps)}" aria-label="Search apps"><div id="b-apps"></div></section>
+    <section class="card"><h2>Protection level</h2><p class="sub">Choose how strict NetWarden is. You can change this any time, also from the tray icon near the clock.</p><div id="b-modes"></div></section>
     <section class="card hidden" id="b-allowed-card"><h2>Allowed apps</h2><div style="display:flex;align-items:center;gap:10px;margin-bottom:12px"><p class="sub" style="flex:1;margin:0">These apps can connect while block-all is on.</p><button class="btn primary" data-act="addAllowed">Choose apps…</button></div><div id="b-allowed"></div></section>
     <section class="card hero">
       <div class="stat"><div class="label"><span class="dot down"></span>Downloading now</div><div class="value" id="b-down"></div></div>
@@ -698,12 +720,44 @@ function beginnerShell() {
       <div class="stat"><div class="label">Used today</div><div class="value" id="b-today"></div></div>
       <div class="chart-row"><canvas class="chart" id="chart"></canvas></div>
     </section>
-    <section class="card pause-card" id="b-pause"></section>
-    <section class="card"><h2>Apps using the internet</h2><p class="sub">Block an app, pause it for a while, or limit how much it can use. Changes apply right away.</p><div id="b-apps"></div></section>
     <div class="two">
       <section class="card"><h2>Your blocks &amp; limits</h2><p class="sub">Everything NetWarden is doing for you right now.</p><div id="b-rules"></div></section>
       <section class="card"><h2>What's been happening</h2><p class="sub">New apps going online, limits reached, things allowed again.</p><div id="b-feed" class="feed"></div></section>
     </div></div>`;
+}
+function bindBeginner() {
+  const q = $("#b-q");
+  if (q) q.oninput = () => { S.filter.bapps = q.value; render(true); };
+}
+// the "am I OK?" summary at the top, with the things people do most one click away
+function statusCard(d, ld) {
+  const waiting = (ld.pending || []).length;
+  const today = d.threats?.today || 0;
+  const online = d.apps.filter((a) => a.active).length;
+  const blocked = d.rules.filter((r) => r.status?.active).length;
+  let tone = "ok", icon = "✔", title = "You're protected", text = "Apps connect normally and NetWarden watches for dangerous sites.";
+  if (d.paused) { tone = "paused"; icon = "⏸"; title = "The internet is paused"; text = d.paused.expires_at ? `It comes back by itself at ${when(d.paused.expires_at)} (${left(d.paused.expires_at)} left).` : "It stays off until you turn it back on."; }
+  else if (waiting && ld.mode === "ask") { tone = "warn"; icon = "!"; title = `${waiting} app${waiting > 1 ? "s are" : " is"} waiting for you`; text = "Decide below whether to allow or block."; }
+  else if (!d.sim && !d.admin) { tone = "warn"; icon = "!"; title = "Watching only"; text = "NetWarden isn't running as administrator, so it can't block anything."; }
+  else if (ld.mode === "ask") { text = "Block-all is on: nothing new connects until you allow it."; }
+  else if (ld.mode === "allowlist") { text = "Only the apps you've allowed can connect."; }
+  else if (!d.threats?.enabled) { tone = "warn"; icon = "!"; title = "Dangerous-site watch is off"; text = "Turn it on in Pro → Protect → Watchlist."; }
+  const off = !d.admin || d.sim;
+  const why = d.sim ? "Not available in demo mode" : "Needs NetWarden running as administrator";
+  const tile = (act, ic, name, sub, disabled, cls = "") => `<button class="tile-btn ${cls}" data-act="${act}" ${disabled ? `disabled title="${why}"` : ""}><span class="ti">${ic}</span><span><b>${name}</b><small>${disabled ? why : sub}</small></span></button>`;
+  const gm = d.gaming || {}, im = d.install || {};
+  const last = !im.active && im.finished && Date.now() / 1000 - im.finished < 86400
+    ? `<div class="sh-note">Last installation: ${im.counts?.blocked || 0} new program(s) still blocked, ${im.counts?.high || 0} serious change(s). <a href="#" data-act="imOpen">Review</a> · <a href="${reportUrl("html")}" download>Download report</a></div>` : "";
+  return `<section class="card status-card ${tone}">
+    <div class="sh-head"><div class="sh-ico" aria-hidden="true">${icon}</div><div class="sh-txt"><h2>${title}</h2><p>${esc(text)}</p>
+      <div class="sh-facts">${online} app${online === 1 ? "" : "s"} online · ${blocked} block${blocked === 1 ? "" : "s"} or limit${blocked === 1 ? "" : "s"} · ${today} dangerous site${today === 1 ? "" : "s"} today</div></div></div>
+    <div class="quick">
+      ${d.paused ? tile("resumeAll", "▶", "Turn internet back on", "Apps reconnect by themselves", false, "go")
+        : tile("pauseMenu", "⏸", "Pause internet", "For a while, then it returns", false)}
+      ${gm.active ? tile("gameStop", "🎮", "End gaming mode", "Back to normal", false) : tile("gameStart", "🎮", "Gaming mode", "No pop-ups, no downloads", off)}
+      ${im.active ? tile("imFinish", "📦", "Installation finished", "Stop watching the installer", false) : tile("imIntro", "📦", "Installing something?", "Watch an unknown installer", off)}
+      ${tile("checkLink", "🔎", "Check a link", "Is this site safe?", false)}
+    </div>${last}</section>`;
 }
 function splitVal(s) { const [v, u] = s.split(" "); return `${v}<small>${u}</small>`; }
 function beginnerUpdate() {
@@ -722,19 +776,10 @@ function beginnerUpdate() {
     <p class="sub">These sites are on public lists of malware and scam sites. Don't enter passwords or download anything from them.</p><div class="applist">${recent.map((h) => `<div class="approw req">
       ${avatar({ name: h.app || h.what, friendly: h.app || h.what, exe: h.exe })}<div style="min-width:0"><div class="name">${esc(h.what)}</div><div class="what">${esc(h.app || (h.kind === "clipboard" ? "Copied link" : "Looked up by this PC"))} · ${esc(h.category_name)}${h.category === "custom" ? "" : " · " + esc(h.source)}</div></div>
       <div></div><div></div><div class="acts">${h.blocked || (tw.blocked || []).includes(h.entry) ? '<span class="state active">blocked</span>' : `<button class="btn danger" data-act="wBlock" data-v="${esc(h.entry)}">Block</button>`}<button class="btn" data-act="wTrustV" data-v="${esc(h.entry)}">Trust</button></div></div>`).join("")}</div></section>` : "");
-  const bg = d.gaming || {};
-  setHTML($("#b-gaming"), bg.active ? "" : `<section class="card"><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
-      <div style="flex:1;min-width:240px"><h2 style="margin:0">🎮 Gaming mode</h2>
-      <p class="sub" style="margin:4px 0 0">${(d.settings.gaming_games || []).length ? `Starts with ${esc(d.settings.gaming_games.slice(0, 3).join(", "))}${d.settings.gaming_games.length > 3 ? "…" : ""}, or switch it on yourself` : "Switch it on before you play"}: no pop-ups, background downloads paused, the game gets priority.</p></div>
-      <button class="btn primary" data-act="gameStart" ${bg.available === false ? "disabled title='Needs NetWarden running as Administrator'" : ""}>Start gaming mode</button></div></section>`);
-  const bi = d.install || {};
-  setHTML($("#b-install"), bi.active ? "" : `<section class="card"><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
-      <div style="flex:1;min-width:240px"><h2 style="margin:0">Installing software from an unknown source?</h2>
-      <p class="sub" style="margin:4px 0 0">Turn on <b>installation mode</b> first. New programs get no internet until you allow them, and you see every change the installer makes.${bi.finished && Date.now() / 1000 - bi.finished < 86400 ? ` Last session: ${bi.counts?.blocked || 0} program(s) still blocked, ${bi.counts?.high || 0} serious change(s). <a href="#" data-act="imOpen">Review</a> · <a href="${reportUrl("html")}" download>Download report</a>` : ""}</p></div>
-      <button class="btn primary" data-act="imStart" ${bi.available === false ? "disabled title='Needs NetWarden running as Administrator'" : ""}>Start installation mode</button></div></section>`);
   const af = (d.activity?.flags || []).filter((f) => Date.now() / 1000 - f.t < 86400 && f.severity !== "info").slice(0, 3);
   setHTML($("#b-activity"), af.length ? `<section class="card"><h2>Unusual activity today</h2><div class="applist">${af.map((f) => `<div class="rulerow">
       <div class="icon ${f.remote ? "block" : "throttle"}">${f.remote ? "⚠" : "↯"}</div><div class="t"><b>${esc(f.title)}</b><div>${esc(f.detail)}</div></div></div>`).join("")}</div></section>` : "");
+  setHTML($("#b-status"), statusCard(d, ld));
   setHTML($("#b-modes"), modeCards(false));
   const showAllowed = ld.mode !== "off";
   $("#b-allowed-card").classList.toggle("hidden", !showAllowed);
@@ -751,24 +796,16 @@ function beginnerUpdate() {
     rows.push(`<div class="faint" style="font-size:12.5px;padding:6px 2px">${ess && ess.enabled ? "Windows essentials (DNS, updates, time…) are allowed too." : "⚠ Windows essentials are NOT allowed — Windows networking may break. Turn the group back on in Pro → Permissions."}</div>`);
     setHTML($("#b-allowed"), `<div class="rulelist">${rows.join("")}</div>`);
   }
-  setHTML($("#b-banner"), d.paused ? `<div class="paused-banner"><div style="font-size:30px">⏸</div><div><div class="big">The internet is paused</div>
-      <div class="muted">${d.paused.expires_at ? `It comes back on by itself at ${when(d.paused.expires_at)}.` : "It stays off until you turn it back on."}</div></div>
-      ${d.paused.expires_at ? `<div class="count">${left(d.paused.expires_at)}</div>` : '<div class="spacer"></div>'}
-      <button class="btn lg ok" data-act="resumeAll">Turn internet back on</button></div>` : "");
   setHTML($("#b-down"), splitVal(fmtR(d.total.rate_down)));
   setHTML($("#b-up"), splitVal(fmtR(d.total.rate_up)));
   setHTML($("#b-today"), splitVal(fmtB(d.today.down + d.today.up)));
   drawChart($("#chart"), d.history);
-  setHTML($("#b-pause"), d.paused ? `<div class="txt"><h2>Pause is on</h2><p class="sub" style="margin:0">Want more time? Pick a new length — it replaces the current pause.</p></div>
-      <div class="choices">${[[15, "15 min"], [60, "1 hour"]].map(([m, l]) => `<button class="btn pause" data-act="pauseAll" data-min="${m}">${l}</button>`).join("")}<button class="btn pause" data-act="pauseAll">Until I resume</button></div>`
-    : `<div class="txt"><h2>Take a break from the internet</h2><p class="sub" style="margin:0">Pauses every app on this PC, then turns the internet back on automatically.</p></div>
-      <div class="choices">${[[5, "5 min"], [15, "15 min"], [60, "1 hour"]].map(([m, l]) => `<button class="btn pause" data-act="pauseAll" data-min="${m}">⏸ ${l}</button>`).join("")}<button class="btn pause" data-act="pauseAll">Until I resume</button></div>`);
-
   // apps
   const apps = d.apps;
   const withRules = (a) => { const r = appRules(a.key); return r.block || r.pause || r.throttle || r.cap || ["blocked", "pending", "denied"].includes(a.perm); };
-  const shown = apps.filter((a) => S.showIdle || a.active || withRules(a));
-  const hidden = apps.length - shown.length;
+  const q = S.filter.bapps.trim();
+  const shown = q ? apps.filter((a) => match(q, a.friendly, a.name)) : apps.filter((a) => S.showIdle || a.active || withRules(a));
+  const hidden = q ? 0 : apps.length - shown.length;
   const maxRate = Math.max(1, ...apps.map((a) => a.rate_down + a.rate_up));
   const rows = shown.map((a) => {
     const r = appRules(a.key);
@@ -796,7 +833,7 @@ function beginnerUpdate() {
         : `<button class="btn pause" data-act="pauseApp" data-key="${esc(a.key)}">Pause</button><button class="btn danger" data-act="blockApp" data-key="${esc(a.key)}">Block</button>`}
         <button class="btn" data-act="limitApp" data-key="${esc(a.key)}">Limit</button></div></div>`;
   }).join("");
-  setHTML($("#b-apps"), `<div class="applist">${rows || '<div class="empty">No apps are using the internet right now.</div>'}</div>
+  setHTML($("#b-apps"), `<div class="applist">${rows || `<div class="empty">${q ? "No app matches your search." : "No apps are using the internet right now."}</div>`}</div>
     ${hidden || S.showIdle ? `<div style="text-align:center;margin-top:8px"><button class="btn ghost" data-act="showIdle">${S.showIdle ? "Hide quiet apps" : `Show ${hidden} quiet app${hidden > 1 ? "s" : ""}`}</button></div>` : ""}`);
 
   const rules = d.rules.map((r) => {
@@ -811,6 +848,23 @@ function beginnerUpdate() {
 
 // ------------------------------------------------------------------ PRO
 const TABS = [["overview", "Overview"], ["perms", "Permissions"], ["apps", "Apps"], ["conns", "Connections"], ["eps", "Endpoints"], ["rules", "Rules"], ["dns", "DNS"], ["sites", "Checked sites"], ["install", "Install mode"], ["watch", "Watchlist"], ["community", "Community"], ["alerts", "Alerts"], ["log", "Activity"], ["settings", "Settings"]];
+const GROUPS = [
+  { id: "monitor", label: "👁 Monitor", tabs: ["overview", "apps", "conns", "eps", "dns", "sites", "log"] },
+  { id: "control", label: "🚦 Control", tabs: ["rules", "perms"] },
+  { id: "protect", label: "🛡 Protect", tabs: ["watch", "alerts", "install", "community"] },
+  { id: "settings", label: "⚙ Settings", tabs: ["settings"] },
+];
+const TAB_HELP = {
+  overview: "What's happening right now.", apps: "Every app that used the internet, with its data use.",
+  conns: "Each open connection, app by app.", eps: "The servers this PC talks to.", dns: "Site names looked up on this PC.",
+  sites: "Every site apps connected to, and whether it's on a danger list.", log: "A diary of what NetWarden did and noticed.",
+  rules: "Your blocks, pauses, limits and schedules.", perms: "Block-all mode: who is allowed to connect.",
+  watch: "Malware, scam and ad site lists, and your own.", alerts: "Large transfers, remote access and heavy CPU or disk use.",
+  install: "Watch an installer from an unknown source.", community: "Findings shared and voted on by NetWarden users.",
+  settings: "How NetWarden behaves.",
+};
+const groupOf = (tab) => GROUPS.find((g) => g.tabs.includes(tab)) || GROUPS[0];
+H.group = (d) => { const g = GROUPS.find((x) => x.id === d.group); if (!g) return; S.tab = (S.lastTab || {})[g.id] || g.tabs[0]; render(); };
 function proShell() {
   const tb = {
     overview: `<div class="toolbar"><button class="btn pause" data-act="pauseMenu">⏸ Pause internet…</button><button class="btn primary" data-act="newRule">+ New rule</button><div class="spacer"></div><span class="faint" id="p-uptime"></span></div>`,
@@ -841,7 +895,7 @@ function proShell() {
       <input class="input" id="c-evid" placeholder="Evidence link (optional)" style="width:200px">
       <button class="btn primary" data-act="cSubmit">Submit</button></div>`,
   }[S.tab] ?? "";
-  return `<nav class="tabs" id="p-tabs"></nav>${tb}<div id="p-body"></div>`;
+  return `<nav class="groups" id="p-groups" aria-label="Sections"></nav><nav class="tabs" id="p-tabs"></nav><p class="tab-help">${TAB_HELP[S.tab] || ""}</p>${tb}<div id="p-body"></div>`;
 }
 function bindProInputs() {
   for (const k of ["apps", "conns", "eps", "dns", "log", "sites"]) {
@@ -868,7 +922,13 @@ function stateBadge(st) { return `<span class="state ${esc(st.state)}" title="${
 function proUpdate() {
   const d = S.data;
   const counts = { install: d.install?.active ? (d.install.counts?.blocked || "on") : undefined, sites: (d.checked || []).length || undefined, alerts: d.activity?.today || undefined, watch: d.threats?.today || undefined, perms: (d.lockdown?.pending || []).length || undefined, apps: d.apps.length, conns: (d.connections || []).length, eps: (d.endpoints || []).length, rules: d.rules.length, dns: (d.dns || []).length };
-  setHTML($("#p-tabs"), TABS.map(([k, l]) => `<button data-act="tab" data-tab="${k}" class="${S.tab === k ? "on" : ""}">${l}${counts[k] !== undefined ? `<span class="n">${counts[k]}</span>` : ""}</button>`).join(""));
+  const g = groupOf(S.tab);
+  S.lastTab = { ...(S.lastTab || {}), [g.id]: S.tab };
+  const label = Object.fromEntries(TABS);
+  // badges on a section only for things that may need your attention
+  const attention = (x) => x.tabs.reduce((n, k) => n + (["perms", "alerts", "watch"].includes(k) ? counts[k] || 0 : 0), 0) + (x.id === "protect" && d.install?.active ? 1 : 0);
+  setHTML($("#p-groups"), GROUPS.map((x) => `<button data-act="group" data-group="${x.id}" class="${x.id === g.id ? "on" : ""}">${x.label}${attention(x) ? `<span class="badge">${attention(x)}</span>` : ""}</button>`).join(""));
+  setHTML($("#p-tabs"), g.tabs.length < 2 ? "" : g.tabs.map((k) => `<button data-act="tab" data-tab="${k}" class="${S.tab === k ? "on" : ""}">${label[k]}${counts[k] !== undefined ? `<span class="n">${counts[k]}</span>` : ""}</button>`).join(""));
   const body = $("#p-body");
   const fn = { perms: proPerms, overview: proOverview, apps: proApps, conns: proConns, eps: proEps, rules: proRules, dns: proDns, sites: proSites, community: proCommunity, install: proInstall, watch: proWatch, alerts: proAlerts, log: proLog, settings: proSettings }[S.tab];
   fn(body, d);
@@ -1429,23 +1489,26 @@ function proLog(body, d) {
 function proSettings(body, d) {
   const s = d.settings;
   const row = (key, t, sub) => `<div class="settings-row"><div class="t"><b>${t}</b><div>${sub}</div></div><label class="switch"><input type="checkbox" data-act="setting" data-key="${key}" ${s[key] ? "checked" : ""}><span></span></label></div>`;
-  setHTML(body, `<div class="pro-grid"><div class="card">
-    <h2 style="margin-bottom:6px">Behaviour</h2>
+  const sec = S.sset || "general";
+  const seg = `<div class="seg set-seg">${[["general", "General"], ["gaming", "🎮 Gaming mode"], ["system", "Updates & system"]].map(([k, l]) => `<button data-act="sset" data-k="${k}" class="${sec === k ? "on" : ""}">${l}</button>`).join("")}</div>`;
+  const general = `<div class="card">
+    <h2 style="margin-bottom:6px">General</h2>
     ${row("kill_on_block", "Cut open connections when a block starts", "Resets matching TCP connections so a block works immediately instead of on the next connection.")}
-    ${row("instant_pause", "Hard pause", "Pause internet also drops packets in the kernel (WinDivert), stopping streams and calls that are already running.")}
+    ${row("instant_pause", "Stop running streams when pausing", "Pause internet also cuts streams and calls that are already running, not just new connections.")}
     ${row("keep_rules_on_exit", "Keep blocks when NetWarden closes", "Off: closing NetWarden lifts every block (safe default). On: firewall blocks stay until NetWarden is opened again. Timers and data limits only run while NetWarden is open.")}
     ${row("resolve_hostnames", "Look up host names", "Reverse-DNS lookups for addresses not seen in DNS traffic.")}
     ${row("notify_new_apps", "Report new apps", "Add an activity entry when an app starts using the network for the first time.")}
     <div class="settings-row"><div class="t"><b>Reset usage counters</b><div>Sets today's and this month's data counts back to zero (data limits restart).</div></div><button class="btn" data-act="resetUsage">Reset</button></div>
     <div class="settings-row"><div class="t"><b>Remove all rules</b><div>Emergency undo: deletes every NetWarden rule and its firewall / QoS entries.</div></div><button class="btn danger" data-act="cleanup">Remove all</button></div>
     <div class="settings-row" style="border:0"><div class="t"><b>Quit NetWarden</b><div>Stops monitoring.</div></div><button class="btn danger" data-act="quit">Quit</button></div>
-      <h2 style="margin:18px 0 6px">🎮 Gaming mode</h2>
+    </div>`;
+  const gaming = `<div class="card"><h2 style="margin-bottom:6px">🎮 Gaming mode</h2>
       <p class="sub" style="margin:0 0 6px">Gaming mode only starts when you switch it on, or when one of the programs below opens (it ends a minute after that program closes).</p>
-      ${row("gaming_anticheat", "Anti-cheat friendly", "Pauses NetWarden's packet capture while you play (some anti-cheats dislike network drivers). Firewall blocks keep working; live traffic counts and the site hold pause until gaming mode ends.")}
       ${row("gaming_pause_downloads", "Pause launcher and Windows Update downloads", "Blocks the download servers of Steam, Epic, Battle.net, Xbox / Microsoft Store, EA, GOG, Ubisoft and Windows Update while you play. The launchers themselves keep working.")}
       ${row("gaming_priority", "Give the game priority", "Above-normal CPU priority while it runs.")}
       ${row("gaming_power", "High-performance power plan", "Only when plugged in: switches the power plan while gaming and puts yours back afterwards.")}
       ${row("gaming_dscp", "Mark game traffic for the router", "Tags the game's packets as gaming traffic (DSCP 46); routers with gaming / WMM priority send them first.")}
+      ${row("gaming_anticheat_mode", "Anti-cheat mode", "Turn on only if a game's anti-cheat complains. NetWarden stops watching network packets while you play, so dangerous sites are <b>not</b> blocked and data counts pause. Your firewall blocks keep working.")}
       <div class="settings-row" style="display:block"><div class="t"><b>Pause these apps while gaming</b><div>Program names, separated by commas. Usually cloud sync and auto-updaters.</div></div>
         <input class="input" id="g-pause" style="width:100%;margin-top:6px" value="${esc((s.gaming_pause || []).join(", "))}"></div>
       <div class="settings-row" style="display:block;border:0"><div class="t"><b>Start gaming mode with these programs</b><div>Program name (e.g. VALORANT.exe) or full path, one per line. Leave empty to only switch it on yourself.</div></div>
@@ -1454,16 +1517,18 @@ function proSettings(body, d) {
           <button class="btn sm" data-act="gamePick">Add</button></div>
         <button class="btn sm" data-act="gameSavePause" style="margin-top:6px">Save gaming settings</button>
         ${d.gaming?.active ? '<button class="btn sm" data-act="gameStop" style="margin:6px 0 0 6px">End gaming mode</button>' : '<button class="btn sm" data-act="gameStart" style="margin:6px 0 0 6px">Start gaming mode now</button>'}</div>
-    </div><div style="display:grid;gap:16px;align-content:start"><div class="card"><h2 style="margin-bottom:10px">Updates</h2>${updateCard(d)}</div>
+    </div>`;
+  const system = `<div class="pro-grid"><div class="card"><h2 style="margin-bottom:10px">Updates</h2>${updateCard(d)}</div>
     <div class="card"><h2 style="margin-bottom:10px">Engine</h2><div class="kv">
       <div>Mode</div><div>${d.sim ? "Demo (simulated)" : "Live"}</div>
       <div>Administrator</div><div>${d.admin ? "Yes" : "No — monitor only"}</div>
       <div>Packet sniffer</div><div>${d.per_app_bytes ? "Running (WinDivert)" : esc(d.sniffer_error || "Off")}</div>
-      <div>Hard pause</div><div>${d.dropper ? "Engaged" : d.dropper_error ? "Error: " + esc(d.dropper_error) : "Ready"}</div>
+      <div>Pause engine</div><div>${d.dropper ? "Engaged" : d.dropper_error ? "Error: " + esc(d.dropper_error) : "Ready"}</div>
       <div>Firewall/QoS entries</div><div class="num">${d.applied ?? 0}</div>
       <div>Unattributed</div><div class="num">↓ ${fmtB(d.unattributed?.down)} · ↑ ${fmtB(d.unattributed?.up)}</div>
       <div>Uptime</div><div class="num">${Math.floor(d.uptime / 60)} min</div>
-    </div><p class="faint" style="font-size:12px;margin-top:14px">Blocks use Windows Defender Firewall rules named <span class="num">NetWarden_*</span>. Upload limits use Windows QoS policies. If anything ever gets stuck, run <span class="num">cleanup.bat</span>.</p></div></div></div>`);
+    </div><p class="faint" style="font-size:12px;margin-top:14px">Blocks use Windows Defender Firewall rules named <span class="num">NetWarden_*</span>. Upload limits use Windows QoS policies. If anything ever gets stuck, run <span class="num">cleanup.bat</span>.</p></div></div>`;
+  setHTML(body, `${seg}${sec === "gaming" ? gaming : sec === "system" ? system : general}`);
 }
 
 function updateCard(d) {
@@ -1499,7 +1564,7 @@ function render(force) {
     app.innerHTML = S.mode === "pro" ? proShell() : beginnerShell();
     app.classList.toggle("pro", S.mode === "pro");
     S.shellKey = key;
-    if (S.mode === "pro") bindProInputs();
+    if (S.mode === "pro") bindProInputs(); else bindBeginner();
     force = true;
   }
   if (S.pointerDown && !force) return; // don't swap buttons out from under a click

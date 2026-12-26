@@ -289,7 +289,7 @@ class Threats:
         """Fail-safe: if the site gate died, make sure it's closed and fall back to warnings."""
         while not self._stop.wait(5):
             g = self.gate
-            if g is not None and (g.failed or not g.is_alive()):
+            if g is not None and g is self.gate and (g.failed or (g.running and not g.is_alive())):
                 g.stop()
                 self.gate = None
                 self.gate_error = "The site gate stopped unexpectedly and was switched off; warnings still work."

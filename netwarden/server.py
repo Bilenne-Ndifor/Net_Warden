@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import mimetypes
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -176,7 +177,7 @@ def make_server(engine, port: int, token: str, on_quit, on_open=None):
                 if p == "/api/gaming/start":
                     return self._json(engine.gaming.start_mode(b.get("game", ""), manual=True))
                 if p == "/api/gaming/stop":
-                    return self._json(engine.gaming.stop_mode("you turned it off"))
+                    return self._json(engine.gaming.stop_mode("you turned it off", by_user=True))
                 if p.startswith("/api/install/"):
                     im = engine.installmode
                     what = p[len("/api/install/"):]
@@ -360,6 +361,23 @@ def make_server(engine, port: int, token: str, on_quit, on_open=None):
                 except (KeyError, ValueError) as e:
                     return self._json({"error": str(e).strip("'")}, 400)
             return self._json({"error": "not found"}, 404)
+
+    def _safe(method):
+        def run(self):
+            try:
+                method(self)
+            except (BrokenPipeError, ConnectionError):
+                pass
+            except Exception as e:  # noqa: BLE001
+                logging.getLogger("netwarden").exception("request failed: %s", self.path.split("?")[0])
+                try:
+                    self._json({"error": f"Something went wrong: {e}"}, 500)
+                except Exception:
+                    pass
+        return run
+
+    for verb in ("do_GET", "do_POST", "do_PATCH", "do_DELETE"):
+        setattr(Handler, verb, _safe(getattr(Handler, verb)))
 
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     srv.daemon_threads = True

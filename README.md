@@ -9,6 +9,8 @@ NetWarden is a network monitor and firewall for Windows. It shows what every app
 - **Limit** upload speed, or how much data an app may use per day or month.
 - **Runs in the background.** Once installed, it starts when you sign in, lives in the tray, and keeps enforcing your choices.
 
+**Beginner** opens with a status card (are you protected, how many apps are online, any dangerous sites today) and one-click buttons to pause the internet, start gaming mode, watch an installer or check a link, followed by a searchable list of apps. **Pro** groups its screens into **Monitor**, **Control**, **Protect** and **Settings**, each screen with a one-line explanation.
+
 Switch between the **Beginner** and **Pro** interfaces at the top right of the window. The **Theme** button switches between **Classic 2000**, the default (a Windows 2000 look with grey 3D windows, navy title bars and green-on-black meters), **Classic 2000 dark** (the same look with charcoal windows and light text), and **Modern dark**. The permission pop-up follows the theme too. Apps are shown with their own program icon; apps without one (such as Windows services) get a coloured letter tile.
 
 ## Install (recommended)
@@ -50,6 +52,7 @@ While it's on:
 
 - **No pop-ups.** Permission requests, warnings and alerts are held, and a summary appears when you stop playing. Dangerous sites are still blocked, just without asking.
 - **Background hogs are paused:** cloud sync and auto-updaters (OneDrive, Dropbox, Google Drive, Edge/Google/Adobe updaters…), editable in **Pro → Settings**. The pause has a safety timer, so it can't get stuck.
+- **Anti-cheat mode (off by default):** turn it on in **Pro → Settings → Gaming mode** if a game's anti-cheat objects to NetWarden's packet capture. While you play, dangerous sites are then not held or blocked and data counts pause; your firewall blocks keep working.
 - **The game gets priority:** above-normal CPU priority, the high-performance power plan, and its packets marked as gaming traffic (DSCP 46) for routers with gaming/WMM priority. The game is your chosen program, plus any program running from a game library folder (Steam, Epic, Riot, Battle.net, Xbox, EA, Ubisoft, GOG, `Games`). That folder check only picks which programs get priority; it never starts gaming mode.
 - **NetWarden waits too:** list downloads, update checks and community sync are postponed.
 - **A ping meter** in the banner shows your ping, jitter and packet loss to the internet and to your router, so you can see lag spikes as they happen.

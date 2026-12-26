@@ -478,3 +478,45 @@ body.theme-classic.classic-dark {
 .notice.gaming { border-color: #3b5bdb; background: #10183a; color: #cfd8ff; }
 .theme-classic .notice.gaming { background: #e8ecff; color: #000; border: 2px solid #0a246a; }
 .theme-classic.classic-dark .notice.gaming { background: #1b2340; color: var(--c-text); }
+
+/* ---------------------------------------------------------------- friendlier layout */
+.b-search { width: 100%; margin-bottom: 8px; }
+.status-card { border-left: 6px solid var(--ok); }
+.status-card.warn { border-left-color: var(--warn); }
+.status-card.paused { border-left-color: var(--pause); }
+.sh-head { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+.sh-ico { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; font-size: 26px; font-weight: 700; color: #fff; background: #1e8e4e; flex: none; }
+.status-card.warn .sh-ico { background: #b06a00; }
+.status-card.paused .sh-ico { background: #5b3db0; }
+.sh-txt { flex: 1; min-width: 220px; }
+.status-card h2 { margin: 0; font-size: 22px; }
+.sh-txt p { margin: 4px 0; font-size: 14px; }
+.sh-facts { font-size: 12.5px; color: var(--muted); }
+.sh-note { margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+.quick { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-top: 14px; }
+.tile-btn { display: flex; gap: 12px; align-items: center; text-align: left; padding: 12px 14px; cursor: pointer; border: 1px solid var(--line-2); background: var(--panel-2); border-radius: 12px; }
+.tile-btn:hover:not(:disabled) { border-color: var(--down); }
+.tile-btn:disabled { opacity: .55; cursor: not-allowed; }
+.tile-btn .ti { font-size: 24px; width: 30px; text-align: center; flex: none; }
+.tile-btn b { display: block; font-size: 14px; }
+.tile-btn small { display: block; font-size: 12px; color: var(--muted); }
+.tile-btn:focus-visible { outline: 2px solid var(--down); outline-offset: 2px; }
+
+.groups { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.groups button { display: inline-flex; gap: 8px; align-items: center; padding: 8px 18px; font-size: 14px; font-weight: 600; border: 1px solid var(--line-2); border-radius: 10px; background: var(--panel); color: var(--muted); cursor: pointer; }
+.groups button.on { background: var(--panel-2); color: var(--text); border-color: var(--down); }
+.groups .badge { background: #c0392b; color: #fff; font-size: 11px; min-width: 18px; padding: 1px 5px; border-radius: 99px; text-align: center; }
+#p-tabs:empty { display: none; }
+.tab-help { margin: -6px 0 12px; font-size: 12.5px; color: var(--muted); }
+.set-seg { margin-bottom: 14px; flex-wrap: wrap; }
+
+.theme-classic .status-card { border-left: 0; }
+.theme-classic .sh-ico { box-shadow: var(--raised); }
+.theme-classic .tile-btn { background: #d4d0c8; background: var(--c-face); color: var(--c-text); border: 0; box-shadow: var(--raised); }
+.theme-classic .tile-btn:hover:not(:disabled) { background: var(--c-face-hi); }
+.theme-classic .tile-btn:active:not(:disabled) { box-shadow: var(--sunken); }
+.theme-classic .tile-btn small { color: var(--c-muted); }
+.theme-classic .groups button { border: 0; box-shadow: var(--raised); background: var(--c-face); color: var(--c-text); font: bold 12px var(--sans); }
+.theme-classic .groups button.on { box-shadow: var(--sunken); background: var(--c-win); }
+.theme-classic .tab-help { color: var(--c-muted); margin-top: -4px; }
+.theme-classic .sh-facts, .theme-classic .sh-note { color: var(--c-muted); }

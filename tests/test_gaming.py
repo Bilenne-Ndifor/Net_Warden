@@ -89,7 +89,7 @@ ok(not e2.rules, "leftovers from a crash are cleaned up at the next start")
 # 2a. anti-cheat friendly + launcher downloads + power plan only on mains
 calls = []
 e4 = E()
-e4.settings.update(gaming_anticheat=True, gaming_pause_downloads=True, gaming_power=True)
+e4.settings.update(gaming_anticheat_mode=True, gaming_pause_downloads=True, gaming_power=True)
 e4.suspend_capture = lambda why: calls.append("suspend")
 e4.resume_capture = lambda: calls.append("resume")
 g4 = G.Gaming(e4, pathlib.Path(tempfile.mkdtemp()))
@@ -142,6 +142,35 @@ g3._tick()
 ok(g3.active, "switched on by hand, it stays on until you switch it off")
 g3.stop_mode("test")
 psutil.process_iter = real_iter
+
+# 2c. switching it off while the trigger program still runs: it stays off until that program restarts
+psutil.process_iter = lambda attrs=None: list(running)
+e5 = E()
+e5.settings["gaming_games"] = ["VALORANT.exe"]
+g5 = G.Gaming(e5, pathlib.Path(tempfile.mkdtemp()))
+g5._measure = lambda: None
+running[:] = [FakeProc(11, r"C:\Riot Games\VALORANT\live\VALORANT.exe")]
+g5._tick()
+g5.stop_mode("you turned it off", by_user=True)
+g5._tick()
+ok(not g5.active, "switched off by you, it does not switch straight back on")
+g5.hold("k", "t")
+before = g5.info()["last"]
+g5.stop_mode("again")
+ok(g5.info()["last"] == before, "stopping twice keeps the session summary")
+running[:] = []
+g5._tick()
+running[:] = [FakeProc(12, r"C:\Riot Games\VALORANT\live\VALORANT.exe")]
+g5._tick()
+ok(g5.active, "after the program restarts, it starts gaming mode again")
+g5.stop_mode("test")
+psutil.process_iter = real_iter
+
+# 2d. site protection stays on by default; the download list has no shared-network hosts
+from netwarden.engine import DEFAULT_SETTINGS  # noqa: E402
+ok(DEFAULT_SETTINGS["gaming_anticheat_mode"] is False, "packet capture (site blocking) stays on unless you opt out")
+ok(not any(x in h for h in G.DOWNLOAD_SERVERS for x in ("cloudflare", "akamai", "fastly")),
+   "no shared-CDN hosts are blocked while gaming")
 
 # 3. stop-and-ask can't wait for an answer mid-game: dangerous sites are blocked instead
 class D:

@@ -35,7 +35,7 @@ log = logging.getLogger("netwarden")
 REPO = "Bilenne-Ndifor/Net_Warden"
 BRANCH = "main"
 VERSION_URL = f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/netwarden/__init__.py"
-ZIP_URL = f"https://codeload.github.com/{REPO}/zip/refs/heads/{BRANCH}"
+TAG_ZIP_URL = f"https://codeload.github.com/{REPO}/zip/refs/tags/v{{version}}"   # the signed release
 PAGE_URL = f"https://github.com/{REPO}"
 HOSTS = ("raw.githubusercontent.com", "codeload.github.com")
 CHECK_EVERY = 12 * 3600
@@ -147,7 +147,7 @@ class Updater:
             work.mkdir(parents=True, exist_ok=True)
             zpath = work / "netwarden.zip"
             with self._network():
-                zpath.write_bytes(self._get(ZIP_URL, 120))
+                zpath.write_bytes(self._get(TAG_ZIP_URL.format(version=self.state["latest"]), 120))
             self.state["busy"] = "unpacking"
             with zipfile.ZipFile(zpath) as z:
                 for n in z.namelist():   # refuse odd paths

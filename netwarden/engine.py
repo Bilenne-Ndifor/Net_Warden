@@ -47,7 +47,7 @@ DEFAULT_SETTINGS = {
     "watch_cpu_pct": 50,            # ... or keeps the CPU this busy (half for remotely started programs)
     "install_max_hours": 4,         # installation mode ends by itself after this long (fail-safe)
     "gaming_power": True,           # ... switches to the high-performance power plan (only when plugged in)
-    "gaming_anticheat": True,       # ... stops NetWarden's packet capture while gaming (anti-cheat friendly)
+    "gaming_anticheat_mode": False,  # opt-in: stop packet capture while gaming (site protection pauses too)
     "gaming_pause_downloads": True,  # ... blocks game launchers' / Windows Update download servers
     "gaming_priority": True,        # ... gives the game "above normal" CPU priority
     "gaming_dscp": True,            # ... marks the game's packets as gaming traffic for the router

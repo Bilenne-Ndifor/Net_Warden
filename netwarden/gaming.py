@@ -43,16 +43,17 @@ LAUNCHERS = {"steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "epicwe
              "setup.exe", "redist.exe", "vc_redist.x64.exe", "dxsetup.exe", "uninstall.exe"}
 # download servers of game launchers and Windows Update: their big downloads are the classic lag source.
 # Only these servers are blocked, never the launchers themselves (games need them for sign-in and friends).
+# (Hosts on shared networks such as Cloudflare, Fastly or Akamai are left out on purpose: blocking their
+# addresses would also cut off unrelated sites, possibly the game itself.)
 DOWNLOAD_SERVERS = [
-    "*.steamcontent.com", "steampipe.akamaized.net",                                        # Steam
+    "*.steamcontent.com",                                                                   # Steam
     "download.epicgames.com", "download2.epicgames.com", "download3.epicgames.com", "download4.epicgames.com",
-    "fastly-download.epicgames.com", "epicgames-download1.akamaized.net", "cloudflare.epicgamescdn.com",  # Epic
-    "level3.blizzard.com", "blzddist1-a.akamaihd.net", "blzddist2-a.akamaihd.net", "us.cdn.blizzard.com",
+    "level3.blizzard.com", "us.cdn.blizzard.com",
     "eu.cdn.blizzard.com", "kr.cdn.blizzard.com",                                            # Battle.net
     "assets1.xboxlive.com", "assets2.xboxlive.com", "xvcf1.xboxlive.com", "xvcf2.xboxlive.com",  # Xbox / Store
     "*.dl.delivery.mp.microsoft.com", "dl.delivery.mp.microsoft.com", "*.do.dsp.mp.microsoft.com",  # Windows Update
-    "origin-a.akamaihd.net", "download.dm.origin.com",                                      # EA
-    "cdn.gog.com", "gog-cdn-fastly.gog.com",                                                 # GOG
+    "download.dm.origin.com",                                                               # EA
+    "cdn.gog.com",                                                                          # GOG
     "uplaypc-s-ubisoft.cdn.ubi.com",                                                         # Ubisoft
 ]
 DEFAULT_PAUSE = ["onedrive.exe", "dropbox.exe", "googledrivefs.exe", "box.exe", "megasync.exe", "icloudDrive.exe",
@@ -132,6 +133,7 @@ class Gaming:
         self.ping = {"router": deque(maxlen=60), "internet": deque(maxlen=60)}
         self._pinger = None
         self._gone_since = None
+        self._dismissed = set()      # trigger programs still running when you switched gaming mode off
         self.held = []               # pop-ups held while gaming (shown as a summary afterwards)
 
     # ------------------------------------------------------------------ state file (for crash clean-up)
@@ -205,8 +207,10 @@ class Gaming:
             self._measure()
         elif self._set("gaming_games", []):
             trigger = self._running_games(listed_only=True)
-            if trigger:
-                name = os.path.splitext(os.path.basename(next(iter(trigger))))[0]
+            self._dismissed &= set(trigger)          # once it closes, it may start gaming mode again
+            fresh = [exe for exe in trigger if exe not in self._dismissed]
+            if fresh:
+                name = os.path.splitext(os.path.basename(fresh[0]))[0]
                 self.start_mode(name, manual=False)
 
     # ------------------------------------------------------------------ on / off
@@ -221,27 +225,39 @@ class Gaming:
             self.s = {"active": True, "manual": manual, "game": game, "started": time.time(), "rules": [],
                       "power": None, "priority": {}, "qos": []}
             self._save()
-        paused = self._pause_hogs()
-        self._pause_downloads()
-        self._power(True)
-        self._mark_game_traffic()
-        if self._set("gaming_anticheat", True):
-            # some anti-cheats dislike network drivers: NetWarden's own capture steps aside while you play
-            try:
-                self.engine.suspend_capture("gaming mode, anti-cheat friendly")
-                self.s["capture_paused"] = True
-                self._save()
-            except Exception as e:  # noqa: BLE001
-                log.info("gaming mode: couldn't pause capture: %s", e)
-        self.engine.log("info", f"Gaming mode on{' for ' + game if game else ''}: pop-ups held, "
-                                f"{len(paused)} background app(s) paused, game gets priority.")
+            paused = self._pause_hogs()
+            self._pause_downloads()
+            self._power(True)
+            self._mark_game_traffic()
+            if self._set("gaming_anticheat_mode", False):
+                # some anti-cheats dislike network drivers: NetWarden's own capture steps aside while you play
+                try:
+                    self.engine.suspend_capture("gaming mode, anti-cheat friendly")
+                    self.s["capture_paused"] = True
+                    self._save()
+                except Exception as e:  # noqa: BLE001
+                    log.info("gaming mode: couldn't pause capture: %s", e)
+            self.engine.log("info", f"Gaming mode on{' for ' + game if game else ''}: pop-ups held, "
+                                    f"{len(paused)} background app(s) paused, game gets priority."
+                            + (" Site protection is paused (anti-cheat mode)." if self.s.get("capture_paused") else ""))
         return self.info()
 
-    def stop_mode(self, reason="you turned it off"):
+    def stop_mode(self, reason="you turned it off", by_user=False):
         with self.lock:
-            was = self.active
-            self.active = False
-            s = self.s
+            if by_user and self.active and not self.engine.sim:
+                try:
+                    self._dismissed = set(self._running_games(listed_only=True))
+                except Exception:
+                    pass
+            if not self.active and not self.s.get("active"):
+                return self.info()                   # already off: keep the last session's summary
+            self._stop_locked(reason)
+        return self.info()
+
+    def _stop_locked(self, reason):
+        was = self.active
+        self.active = False
+        s = self.s
         for rid in s.get("rules", []):
             try:
                 self.engine.delete_rule(rid)
@@ -272,7 +288,6 @@ class Gaming:
             self.engine.log("info", f"Gaming mode off ({reason})." + (f" {held} notification(s) were held: see the Activity list."
                                                                      if held else ""))
             self.engine.gaming_ended = {"held": list(self.held), "t": time.time()}
-        return self.info()
 
     # ------------------------------------------------------------------ what gaming mode changes
     def _pause_hogs(self):
@@ -432,7 +447,7 @@ class Gaming:
 
     def info(self):
         s = self.s
-        return {"active": self.active, "game": s.get("game"), "manual": s.get("manual"), "started": s.get("started"),
+        return {"active": self.active, "capture_paused": bool(s.get("capture_paused")), "game": s.get("game"), "manual": s.get("manual"), "started": s.get("started"),
                 "paused": s.get("paused", []), "held": len(self.held), "held_items": self.held[-50:], "last": s.get("last"),
                 "ping": {"router": self._stats(self.ping["router"]), "internet": self._stats(self.ping["internet"])},
                 "available": not self.engine.sim and self.engine.admin}
