@@ -41,6 +41,20 @@ LAUNCHERS = {"steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "epicwe
              "launcher.exe", "crashreporter.exe", "unitycrashhandler64.exe", "crashpad_handler.exe",
              "easyanticheat.exe", "easyanticheat_eos.exe", "beservice.exe", "vgc.exe", "vgtray.exe", "unins000.exe",
              "setup.exe", "redist.exe", "vc_redist.x64.exe", "dxsetup.exe", "uninstall.exe"}
+# download servers of game launchers and Windows Update: their big downloads are the classic lag source.
+# Only these servers are blocked, never the launchers themselves (games need them for sign-in and friends).
+DOWNLOAD_SERVERS = [
+    "*.steamcontent.com", "steampipe.akamaized.net",                                        # Steam
+    "download.epicgames.com", "download2.epicgames.com", "download3.epicgames.com", "download4.epicgames.com",
+    "fastly-download.epicgames.com", "epicgames-download1.akamaized.net", "cloudflare.epicgamescdn.com",  # Epic
+    "level3.blizzard.com", "blzddist1-a.akamaihd.net", "blzddist2-a.akamaihd.net", "us.cdn.blizzard.com",
+    "eu.cdn.blizzard.com", "kr.cdn.blizzard.com",                                            # Battle.net
+    "assets1.xboxlive.com", "assets2.xboxlive.com", "xvcf1.xboxlive.com", "xvcf2.xboxlive.com",  # Xbox / Store
+    "*.dl.delivery.mp.microsoft.com", "dl.delivery.mp.microsoft.com", "*.do.dsp.mp.microsoft.com",  # Windows Update
+    "origin-a.akamaihd.net", "download.dm.origin.com",                                      # EA
+    "cdn.gog.com", "gog-cdn-fastly.gog.com",                                                 # GOG
+    "uplaypc-s-ubisoft.cdn.ubi.com",                                                         # Ubisoft
+]
 DEFAULT_PAUSE = ["onedrive.exe", "dropbox.exe", "googledrivefs.exe", "box.exe", "megasync.exe", "icloudDrive.exe",
                  "microsoftedgeupdate.exe", "googleupdate.exe", "updater.exe", "adobearm.exe", "armsvc.exe",
                  "teamsupdate.exe", "update.exe"]
@@ -208,8 +222,17 @@ class Gaming:
                       "power": None, "priority": {}, "qos": []}
             self._save()
         paused = self._pause_hogs()
+        self._pause_downloads()
         self._power(True)
         self._mark_game_traffic()
+        if self._set("gaming_anticheat", True):
+            # some anti-cheats dislike network drivers: NetWarden's own capture steps aside while you play
+            try:
+                self.engine.suspend_capture("gaming mode, anti-cheat friendly")
+                self.s["capture_paused"] = True
+                self._save()
+            except Exception as e:  # noqa: BLE001
+                log.info("gaming mode: couldn't pause capture: %s", e)
         self.engine.log("info", f"Gaming mode on{' for ' + game if game else ''}: pop-ups held, "
                                 f"{len(paused)} background app(s) paused, game gets priority.")
         return self.info()
@@ -231,6 +254,11 @@ class Gaming:
                 except Exception:
                     pass
         self._unmark_game_traffic()
+        if s.get("capture_paused"):
+            try:
+                self.engine.resume_capture()
+            except Exception:
+                log.exception("gaming mode: couldn't resume capture")
         if s.get("power"):
             _run(["powercfg", "/setactive", s["power"]])
         self._restore_priority(s.get("priority", {}))
@@ -280,8 +308,37 @@ class Gaming:
         self._save()
         return done
 
+    def _pause_downloads(self):
+        if not self._set("gaming_pause_downloads", True):
+            return
+        from .safety import NeedsConfirm
+        try:
+            r = self.engine.add_rule({"type": "block", "remote": list(DOWNLOAD_SERVERS), "direction": "out",
+                                      "gaming_temp": True, "name": "Gaming mode: pause launcher & Windows Update downloads",
+                                      "expires_at": time.time() + 6 * 3600})
+            self.s["rules"].append(r["id"])
+            self.s.setdefault("paused", []).append("launcher downloads")
+            self._save()
+        except NeedsConfirm:
+            pass
+        except Exception as e:  # noqa: BLE001
+            log.info("gaming mode: can't pause downloads: %s", e)
+
+    @staticmethod
+    def plugged_in():
+        """True on mains power or a desktop (no battery)."""
+        try:
+            import psutil
+            b = psutil.sensors_battery()
+            return b is None or bool(b.power_plugged)
+        except Exception:
+            return True
+
     def _power(self, on):
         if not on or not self._set("gaming_power", True):
+            return
+        if not self.plugged_in():
+            log.info("gaming mode: on battery, keeping the current power plan")
             return
         rc, out = _run(["powercfg", "/getactivescheme"])
         cur = next((w for w in out.split() if w.count("-") == 4), None)
@@ -323,6 +380,9 @@ class Gaming:
         """Windows QoS: mark the games' packets DSCP 46 (expedited), honoured by gaming / WMM routers."""
         if not self._set("gaming_dscp", True):
             return
+        # Windows applies DSCP from QoS policies on home (non-domain) PCs only with this switch
+        _run(["reg", "add", r"HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\QoS", "/v", "Do not use NLA",
+              "/t", "REG_SZ", "/d", "1", "/f"])
         games = list(self._running_games()) or []
         names = []
         for i, exe in enumerate(games[:8]):

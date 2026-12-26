@@ -139,12 +139,16 @@ On Android, NetWarden flags large uploads and downloads per app, and marks trans
 
 **Installed copy (one click).** NetWarden checks GitHub for a newer version at start-up and twice a day. When there is one, a notice appears in the window: click **Install update**. You can also check yourself under **Pro → Settings → Updates**. The update downloads the new version, runs its installer quietly, and restarts NetWarden. Your rules, groups, settings and usage history are kept. Nothing is installed without your click, and you can turn the automatic check off in the same place. In block-all mode, NetWarden briefly allows only its own connection to GitHub while it checks or downloads.
 
+**Updates are signed.** Every release carries a signed list of fingerprints for its files (`release-manifest.json`, `release.sig`). NetWarden installs an update only if the signature matches the NetWarden release key built into it, and every file matches its fingerprint. Anything unsigned, modified or with extra files is refused, so a tampered download can never run with admin rights. This applies from 2.2.2 on.
+
 **Git clone.** Double-click **`update.bat`**. It runs `git pull` and then offers to install the new version on this PC.
 
 ### Publishing a new version (maintainers)
 
 1. Commit your changes as usual.
-2. Run **`release.bat`** (or `powershell -File release.ps1 2.2.0 "what changed"`). It bumps `__version__` in `netwarden/__init__.py`, commits, tags `v2.2.0` and pushes to `main`.
+2. Run **`release.bat`** (or `powershell -File release.ps1 2.2.0 "what changed"`). It bumps `__version__` in `netwarden/__init__.py`, **signs the release** with the key in `%USERPROFILE%\.netwarden\release-signing.key` (`scripts/sign_release.py`), commits, tags `v2.2.0` and pushes to `main`. **Back up that key file:** without it, installed copies won't accept your updates.
+
+   Before releasing, run the live self-test as Administrator: `python -m netwarden.selftest`. It checks the firewall path, the pause behaviour, the site gate, DSCP marking, process events, ping and the power-plan switch on the real PC, without interrupting the internet.
 3. Installed copies offer the update within 12 hours, or right away with *Check now*.
 
 The version number lives only in `netwarden/__init__.py`. An update is offered when the number on GitHub's `main` branch is higher than the installed one, so pushing code without bumping it doesn't trigger updates.

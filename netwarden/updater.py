@@ -161,6 +161,13 @@ class Updater:
             got = parse_version((root / "netwarden" / "__init__.py").read_text(encoding="utf-8", errors="replace"))
             if not got or got <= self.current:
                 raise ValueError(f"the download is version {vstr(got)}, not newer than {__version__}")
+            # only code signed with the NetWarden release key is ever run with admin rights
+            self.state["busy"] = "checking signature"
+            from .release import RELEASE_PUBLIC_KEY, verify_release
+            problem = verify_release(root, bytes.fromhex(RELEASE_PUBLIC_KEY), vstr(got))
+            if problem:
+                log.warning("Update refused: %s", problem)
+                raise ValueError(f"not installed: {problem}. It may have been tampered with")
             self.state["busy"] = "installing"
             log.info("Installing update %s from %s", vstr(got), root)
             self.engine.log("info", f"Updating NetWarden to {vstr(got)} — it restarts in a moment.")

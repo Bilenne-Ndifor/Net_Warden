@@ -48,9 +48,61 @@ def _psq(s: str) -> str:
 
 # --------------------------------------------------------------------------- firewall
 class WindowsFirewall:
-    """Block rules through `netsh advfirewall`. All rules are named NetWarden_<rule>_<n>."""
+    """Windows Firewall rules, all named NetWarden_<rule>_<n>.
+
+    Uses the firewall's COM interface (HNetCfg.FwPolicy2, via pywin32) when available: adding or removing a
+    rule takes milliseconds instead of a netsh process each (~0.2 s), which matters with many rules
+    (block-all decisions, watchlist blocks). Falls back to netsh / PowerShell if COM isn't available."""
+
+    COM_DIR = {"in": 1, "out": 2}
+    COM_PROTO = {"tcp": 6, "udp": 17}
+
+    def __init__(self):
+        self.com_error = None
+        try:
+            import pythoncom  # noqa: F401
+            import win32com.client  # noqa: F401
+            self.com_ok = True
+        except Exception as e:  # noqa: BLE001
+            self.com_ok = False
+            self.com_error = f"pywin32 not installed ({e}); using netsh"
+
+    def _policy(self):
+        import pythoncom
+        import win32com.client
+        pythoncom.CoInitialize()          # per thread; harmless if already done
+        return win32com.client.Dispatch("HNetCfg.FwPolicy2")
+
+    def _com_add(self, name, spec):
+        import win32com.client
+        rule = win32com.client.Dispatch("HNetCfg.FWRule")
+        rule.Name = name
+        rule.Description = "Managed by NetWarden"
+        rule.Grouping = "NetWarden"
+        rule.Direction = self.COM_DIR[spec["dir"]]
+        rule.Action = 1 if spec.get("action") == "allow" else 0
+        rule.Profiles = 0x7FFFFFFF
+        if spec.get("program"):
+            rule.ApplicationName = spec["program"]
+        if spec.get("protocol"):
+            rule.Protocol = self.COM_PROTO[spec["protocol"].lower()]
+            if spec.get("remoteport"):
+                rule.RemotePorts = str(spec["remoteport"])
+        if spec.get("remoteip"):
+            rule.RemoteAddresses = spec["remoteip"]
+        rule.Enabled = True
+        self._policy().Rules.Add(rule)
 
     def add(self, name: str, spec: dict):
+        if self.com_ok:
+            try:
+                self._com_add(name, spec)
+                return True, "ok"
+            except Exception as e:  # noqa: BLE001
+                self.com_error = f"COM add failed ({e}); using netsh"
+        return self._netsh_add(name, spec)
+
+    def _netsh_add(self, name: str, spec: dict):
         parts = ["netsh advfirewall firewall add rule", f"name={name}", f"dir={spec['dir']}",
                  f"action={spec.get('action', 'block')}", "enable=yes", "profile=any",
                  f'description="Managed by NetWarden"']
@@ -64,18 +116,49 @@ class WindowsFirewall:
                 parts.append(f"remoteport={spec['remoteport']}")
         return _run(" ".join(parts))
 
+    def _com_remove(self, name):
+        rules = self._policy().Rules
+        for _ in range(50):                    # several rules can share a name
+            try:
+                rules.Item(name)
+            except Exception:
+                return
+            rules.Remove(name)
+
     def remove(self, name: str):
+        if self.com_ok:
+            try:
+                self._com_remove(name)
+                return True, "ok"
+            except Exception as e:  # noqa: BLE001
+                self.com_error = f"COM remove failed ({e}); using netsh"
         ok, out = _run(f"netsh advfirewall firewall delete rule name={name}")
         if not ok and "No rules match" in out:
             return True, out
         return ok, out
 
+    def _com_names(self):
+        return {r.Name for r in self._policy().Rules if (r.Name or "").startswith(RULE_PREFIX)}
+
     def cleanup(self, keep_prefix: str | None = None):
+        if self.com_ok:
+            try:
+                for n in self._com_names():
+                    if not (keep_prefix and n.startswith(keep_prefix)):
+                        self._com_remove(n)
+                return True, "ok"
+            except Exception as e:  # noqa: BLE001
+                self.com_error = f"COM cleanup failed ({e}); using PowerShell"
         keep = f" | Where-Object {{ $_.DisplayName -notlike '{keep_prefix}*' }}" if keep_prefix else ""
         return _ps(f"Get-NetFirewallRule -DisplayName '{RULE_PREFIX}*' -ErrorAction SilentlyContinue{keep} "
                    f"| Remove-NetFirewallRule -ErrorAction SilentlyContinue; 'ok'")
 
     def list_names(self) -> set[str]:
+        if self.com_ok:
+            try:
+                return self._com_names()
+            except Exception as e:  # noqa: BLE001
+                self.com_error = f"COM list failed ({e}); using PowerShell"
         ok, out = _ps(f"Get-NetFirewallRule -DisplayName '{RULE_PREFIX}*' -ErrorAction SilentlyContinue "
                       f"| ForEach-Object {{ $_.DisplayName }}")
         return {l.strip() for l in out.splitlines() if l.strip().startswith(RULE_PREFIX)} if ok else set()
@@ -444,10 +527,10 @@ class Dropper:
     FILTER = ("(ip and ip.DstAddr != 127.0.0.1 and ip.SrcAddr != 127.0.0.1) or "
               "(ipv6 and ipv6.DstAddr != ::1 and ipv6.SrcAddr != ::1)")
 
-    def __init__(self):
+    def __init__(self, filter=None):
         import pydivert
         self.pydivert = pydivert
-        self.w = pydivert.WinDivert(self.FILTER, priority=-500)
+        self.w = pydivert.WinDivert(filter or self.FILTER, priority=-500)   # (narrow filter: self-test)
         self.w.open()
         self.running = True
         self.resets = self.refused = 0

@@ -1441,8 +1441,10 @@ function proSettings(body, d) {
     <div class="settings-row" style="border:0"><div class="t"><b>Quit NetWarden</b><div>Stops monitoring.</div></div><button class="btn danger" data-act="quit">Quit</button></div>
       <h2 style="margin:18px 0 6px">🎮 Gaming mode</h2>
       <p class="sub" style="margin:0 0 6px">Gaming mode only starts when you switch it on, or when one of the programs below opens (it ends a minute after that program closes).</p>
+      ${row("gaming_anticheat", "Anti-cheat friendly", "Pauses NetWarden's packet capture while you play (some anti-cheats dislike network drivers). Firewall blocks keep working; live traffic counts and the site hold pause until gaming mode ends.")}
+      ${row("gaming_pause_downloads", "Pause launcher and Windows Update downloads", "Blocks the download servers of Steam, Epic, Battle.net, Xbox / Microsoft Store, EA, GOG, Ubisoft and Windows Update while you play. The launchers themselves keep working.")}
       ${row("gaming_priority", "Give the game priority", "Above-normal CPU priority while it runs.")}
-      ${row("gaming_power", "High-performance power plan", "Switches the power plan while gaming and puts yours back afterwards.")}
+      ${row("gaming_power", "High-performance power plan", "Only when plugged in: switches the power plan while gaming and puts yours back afterwards.")}
       ${row("gaming_dscp", "Mark game traffic for the router", "Tags the game's packets as gaming traffic (DSCP 46); routers with gaming / WMM priority send them first.")}
       <div class="settings-row" style="display:block"><div class="t"><b>Pause these apps while gaming</b><div>Program names, separated by commas. Usually cloud sync and auto-updaters.</div></div>
         <input class="input" id="g-pause" style="width:100%;margin-top:6px" value="${esc((s.gaming_pause || []).join(", "))}"></div>

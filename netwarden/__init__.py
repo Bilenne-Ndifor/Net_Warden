@@ -1,2 +1,2 @@
 """NetWarden — see what your PC sends over the network, and control it."""
-__version__ = "2.2.1"
+__version__ = "2.2.2"

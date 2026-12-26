@@ -86,6 +86,28 @@ g2 = G.Gaming(e2, d)
 g2.stop_mode("NetWarden restarted")
 ok(not e2.rules, "leftovers from a crash are cleaned up at the next start")
 
+# 2a. anti-cheat friendly + launcher downloads + power plan only on mains
+calls = []
+e4 = E()
+e4.settings.update(gaming_anticheat=True, gaming_pause_downloads=True, gaming_power=True)
+e4.suspend_capture = lambda why: calls.append("suspend")
+e4.resume_capture = lambda: calls.append("resume")
+g4 = G.Gaming(e4, pathlib.Path(tempfile.mkdtemp()))
+G.Gaming.plugged_in = staticmethod(lambda: False)
+seen_power = []
+G._run = lambda args, timeout=20: (seen_power.append(args) if args and args[0] == "powercfg" else None) or (0, "")
+g4.start_mode("Game", manual=True)
+dl = [r for r in e4.rules if r.get("gaming_temp") and r.get("remote")]
+ok(calls == ["suspend"], "anti-cheat friendly: packet capture is paused while gaming")
+ok(dl and "*.steamcontent.com" in dl[0]["remote"] and not dl[0].get("app"),
+   "launcher download servers are blocked (not the launchers themselves)")
+ok(not seen_power, "on battery the power plan is left alone")
+g4.stop_mode("test")
+ok(calls == ["suspend", "resume"] and not any(r.get("gaming_temp") for r in e4.rules),
+   "ending gaming mode resumes capture and lifts the download block")
+G.Gaming.plugged_in = staticmethod(lambda: True)
+G._run = lambda args, timeout=20: (0, "")
+
 # 2b. never automatic: only by hand, or with a program the user chose
 class FakeProc:
     def __init__(self, pid, exe):

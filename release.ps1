@@ -30,6 +30,13 @@ Write-Host "Releasing NetWarden $cur -> $Version" -ForegroundColor Cyan
 $text = [regex]::Replace($text, '__version__\s*=\s*"[0-9.]+"', "__version__ = `"$Version`"")
 [IO.File]::WriteAllText($init, $text, (New-Object Text.UTF8Encoding $false))
 
+# Sign the release: installed copies only install updates signed with the release key
+$py = @("$env:ProgramFiles\NetWarden\.venv\Scripts\python.exe", (Get-Command py -ErrorAction SilentlyContinue).Source,
+        (Get-Command python -ErrorAction SilentlyContinue).Source) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if (-not $py) { throw "Python not found: it's needed to sign the release" }
+& $py (Join-Path $PSScriptRoot "scripts\sign_release.py")
+if ($LASTEXITCODE -ne 0) { throw "signing failed: the release was not published" }
+
 & $git add -A
 $title = "Release v$Version" + $(if ($Message) { ": $Message" } else { "" })
 & $git commit -m $title

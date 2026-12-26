@@ -46,7 +46,9 @@ DEFAULT_SETTINGS = {
     "watch_download_mb": 2000,      # ... or downloads more than this
     "watch_cpu_pct": 50,            # ... or keeps the CPU this busy (half for remotely started programs)
     "install_max_hours": 4,         # installation mode ends by itself after this long (fail-safe)
-    "gaming_power": True,           # ... switches to the high-performance power plan
+    "gaming_power": True,           # ... switches to the high-performance power plan (only when plugged in)
+    "gaming_anticheat": True,       # ... stops NetWarden's packet capture while gaming (anti-cheat friendly)
+    "gaming_pause_downloads": True,  # ... blocks game launchers' / Windows Update download servers
     "gaming_priority": True,        # ... gives the game "above normal" CPU priority
     "gaming_dscp": True,            # ... marks the game's packets as gaming traffic for the router
     "gaming_pause": ["onedrive.exe", "dropbox.exe", "googledrivefs.exe", "box.exe", "megasync.exe",
@@ -717,6 +719,47 @@ class Engine:
             self.log("allow", f"Allowed again: {app.split(chr(92))[-1]}")
             self._enforce_soon()
         return n
+
+    # ------------------------------------------------------------------ packet capture on/off (gaming mode)
+    def suspend_capture(self, why):
+        """Close NetWarden's WinDivert handles (traffic counting, site gate). Firewall rules keep working."""
+        if self.sim:
+            return
+        src = self.src
+        sn = getattr(src, "sniffer", None)
+        if sn is not None:
+            src.sniffer = None
+            sn.stop()
+            src.sniffer_error = f"paused: {why}"
+        th = self.threats
+        g, th.gate = th.gate, None
+        if g is not None:
+            g.stop()
+            th.gate_error = f"paused: {why}"
+        self.log("info", f"Packet capture paused ({why}). Firewall blocks still apply.")
+
+    def resume_capture(self):
+        if self.sim:
+            return
+        src = self.src
+        if getattr(src, "sniffer", "missing") is None and src.sniffer_error and src.sniffer_error.startswith("paused"):
+            try:
+                from .winapi import Sniffer
+                src.sniffer = Sniffer(src.dns)
+                src.sniffer.start()
+                src.sniffer_error = None
+            except Exception as e:  # noqa: BLE001
+                src.sniffer_error = f"WinDivert could not restart: {e}"
+        th = self.threats
+        if th.gate is None and (th.gate_error or "").startswith("paused") and self.admin:
+            try:
+                from .gate import SiteGate
+                th.gate = SiteGate(th.gate_decide)
+                th.gate.start()
+                th.gate_error = None
+            except Exception as e:  # noqa: BLE001
+                th.gate_error = f"Can't hold sites before they open (WinDivert: {e}); warnings still work."
+        self.log("info", "Packet capture resumed.")
 
     def pause_all(self, minutes, force=False):
         exp = time.time() + float(minutes) * 60 if minutes else None
